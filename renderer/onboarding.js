@@ -18,6 +18,17 @@ const onboarding = (() => {
 
   // ---- Curated release highlights (newest entries win in replay) -------------
   const WHATS_NEW = {
+    '1.6.21': {
+      title: "What's new",
+      intro: 'Clip Finder, Video Studio and Photo Studio. Engineering Utilities is now just Utilities.',
+      slides: [
+        { emoji: '✂️', title: 'Clip Finder', body: 'Utilities → Clip Finder ranks the newest uploads from the channels you watch by how clippable they are, using plain statistics. It looks at views against the channel’s own normal, engagement, the “Most replayed” graph, timestamps people leave in the comments, and chat spikes on streams. Mega channels get a size penalty unless you mark them as favorites. Each pick lists its best moments: watch one at that second, or download just that part as an mp4. Turn on the daily run and it does this every morning and notifies you.' },
+        { emoji: '🎞️', title: 'From picks to posts, step by step', body: 'Clip Finder now walks you through it: set up, add channels, find today’s clips, tick the moments you want, then Make clips. Each one is downloaded, turned vertical so it follows the speaker, captioned word by word and topped with its hook, with dead air cut out, zoom punch-ins on the big moments and a progress bar, all on your PC for free. The ✂️ Clips button in the title bar opens it from anywhere in the app.' },
+        { emoji: '📤', title: 'Post to YouTube automatically', body: 'Connect your channel in Clip Finder’s Post step, and finished clips upload by themselves, spaced out on a schedule (10 AM, then every few hours by default) with titles and descriptions from your templates. Turn on the daily run plus “make the top clips by itself” and the whole thing runs hands-free while EngOrg is open: find, make, post.' },
+        { emoji: '🎬', title: 'Video Studio', body: 'Open or drop a video to split it at the playhead or in half, trim the start and end, or untick a part and join the rest. You can also save just the audio. Fast cuts are lossless and finish in seconds. Precise mode re-encodes so cuts land on the exact frame. Uses ffmpeg, which it can install for you.' },
+        { emoji: '🎨', title: 'Photo Studio', body: 'A Photoshop-style editor built on the open-source miniPaint, and it works offline. It has layers, selections, brushes, a clone tool, crop, resize and rotate, adjustments and effects, plus text and shapes. Save as PNG, JPEG, WebP or a layered project. In Video Studio, Frame → Photo Studio opens the current frame here.' },
+      ],
+    },
     '1.6.13': {
       title: "What's new",
       intro: 'Move ink between EngInk notebooks.',
@@ -95,7 +106,7 @@ const onboarding = (() => {
       title: "What's new",
       intro: 'Thermo Lab for Thermodynamics I.',
       slides: [
-        { emoji: '🔥', title: 'Reservoirs & limits', body: 'Engineering Utilities → Thermo Lab. Pick a power cycle, refrigerator or heat pump between T_H and T_C and enter any two of Q_H, Q_C, W and the efficiency or COP. It fills in the rest, compares you to the Carnot limit, computes σ_cycle and says whether the cycle is possible, reversible or impossible.' },
+        { emoji: '🔥', title: 'Reservoirs & limits', body: 'Utilities → Thermo Lab. Pick a power cycle, refrigerator or heat pump between T_H and T_C and enter any two of Q_H, Q_C, W and the efficiency or COP. It fills in the rest, compares you to the Carnot limit, computes σ_cycle and says whether the cycle is possible, reversible or impossible.' },
         { emoji: '♻️', title: 'Cycles', body: 'Rankine (with reheat), Brayton (with regeneration), Otto, Diesel and vapor-compression refrigeration and heat pumps. Each gives the state table, q and w per process, efficiency or COP, mass flow and a T-s diagram with the reservoir temperatures drawn in. The Examples menu loads Moran & Shapiro problems.' },
         { emoji: '📋', title: 'Devices & tables', body: 'Turbines, compressors, pumps, nozzles, diffusers, throttles and heat exchangers with isentropic efficiency and entropy generation. The Property tables tab gives any state of water, R-134a or air from two properties, and makes saturation and superheated tables.' },
       ],
@@ -104,7 +115,7 @@ const onboarding = (() => {
       title: "What's new",
       intro: 'Design, simulate and route circuits.',
       slides: [
-        { emoji: '⚡', title: 'Circuit Lab', body: 'Engineering Utilities → Circuit Lab. Draw a schematic with resistors, capacitors, inductors, sources, diodes, LEDs and op-amps. Net voltages update live as you edit, and hovering a part shows its V, I and P. Run a transient for a scope plot, or an AC sweep for a Bode plot. Try the Examples menu to start.' },
+        { emoji: '⚡', title: 'Circuit Lab', body: 'Utilities → Circuit Lab. Draw a schematic with resistors, capacitors, inductors, sources, diodes, LEDs and op-amps. Net voltages update live as you edit, and hovering a part shows its V, I and P. Run a transient for a scope plot, or an AC sweep for a Bode plot. Try the Examples menu to start.' },
         { emoji: '📊', title: 'Analysis', body: 'The Analysis tab has the operating point with a power balance, the Thevenin/Norton equivalent between any two nets, and waveform readings (RMS, frequency, rise time, −3 dB, peak). Press P and click wires or parts to choose what gets plotted.' },
         { emoji: '🧵', title: 'Trace Designer', body: 'Send a schematic to the Trace Designer to lay out a 2-layer board. Route with 45° bends and vias, or Autoroute. Set each net’s current and it suggests an IPC-2221 trace width. DRC catches clearance, short and ampacity problems, and Gerbers + drill files export for fab.' },
       ],
@@ -121,8 +132,8 @@ const onboarding = (() => {
       title: "What's new",
       intro: 'Send things between your devices.',
       slides: [
-        { emoji: '📤', title: 'Share', body: 'Open Engineering Utilities → Share. Paste a link, write a note, or drop files on it, and it shows up on your phone (the new Share tab in the web app) and your other PCs. Files up to 25 MB; everything is removed after 7 days.' },
-        { emoji: '📥', title: 'Receiving', body: 'Anything sent from another device pops up in the corner and adds a badge to Engineering Utilities. Links open in your browser; files save to Downloads and open with one click. On Android, pick EngOrg in any app’s share menu.' },
+        { emoji: '📤', title: 'Share', body: 'Open Utilities → Share. Paste a link, write a note, or drop files on it, and it shows up on your phone (the new Share tab in the web app) and your other PCs. Files up to 25 MB; everything is removed after 7 days.' },
+        { emoji: '📥', title: 'Receiving', body: 'Anything sent from another device pops up in the corner and adds a badge to Utilities. Links open in your browser; files save to Downloads and open with one click. On Android, pick EngOrg in any app’s share menu.' },
       ],
     },
     '1.5.16': {
@@ -250,7 +261,7 @@ const onboarding = (() => {
       slides: [
         { emoji: '🖋️', title: 'EngInk', body: 'The handwriting app is now “EngInk” — same fast, low-latency ink, with a cleaner tab and icon.' },
         { emoji: '📚', title: 'Split notebooks', body: 'Open up to four notebooks side by side on the tablet. In your library, tap a notebook’s ⋮ menu → “Open in split,” pick which ones, and drag the dividers to re-balance.' },
-        { emoji: '🖥️', title: 'Mirror to your PC', body: 'Watch your tablet’s EngInk notebook live on the desktop over Wi‑Fi. Open Engineering → EngInk on the PC, then on the tablet tap the cast icon and choose it. Read-only — great on a big screen, and you can export the mirrored notebook to PDF.' },
+        { emoji: '🖥️', title: 'Mirror to your PC', body: 'Watch your tablet’s EngInk notebook live on the desktop over Wi‑Fi. Open Utilities → EngInk on the PC, then on the tablet tap the cast icon and choose it. Read-only — great on a big screen, and you can export the mirrored notebook to PDF.' },
       ],
     },
     '1.2.0': {
@@ -301,13 +312,13 @@ const onboarding = (() => {
   function firstRunSteps() {
     return [
       { emoji: '⚙️', title: 'Welcome to EngOrg', body: "Your engineering command center — tasks, projects, calendar, 3D printing, CAD, files and more in one place. Here's a 30-second tour." },
-      { target: '.header-tabs', placement: 'bottom', title: 'Your views', body: 'Switch between Notes, Projects, Calendar, Timers, Files, Engineering Utilities and more. You can reorder or hide these in Settings → Hotbar.' },
+      { target: '.header-tabs', placement: 'bottom', title: 'Your views', body: 'Switch between Notes, Projects, Calendar, Timers, Files, Utilities and more. You can reorder or hide these in Settings → Hotbar.' },
       { target: '#sidebar-active-section', placement: 'right', title: 'Projects & filters', body: 'Filter the current view by project, organize projects into groups, and drag to reorder. "All Projects" shows everything.' },
       { target: '#btn-add-main', placement: 'bottom', title: 'Capture work fast', body: 'Add a note or task to the selected day and project. Notes carry priority, due dates, checklists and categories.' },
       { target: '#btn-add-project-header', placement: 'bottom', title: 'Start a project', body: 'Spin up a new project anytime — each gets its own color and shows up across every view.' },
       { target: '#btn-cloud-sync', placement: 'bottom', title: 'Sync everywhere', body: 'Sign in to sync your data across devices and the companion web app — your board travels with you.' },
       { target: '#btn-settings-header', placement: 'left', title: 'Make it yours', body: 'Themes, the hotbar, linked accounts and integrations all live in Settings. You can replay this tour from About.' },
-      { emoji: '🚀', title: "You're all set", body: 'That\'s the lay of the land. Dive in — and check the Engineering Utilities tab for the printer, slicer and Git tools when you need them.' },
+      { emoji: '🚀', title: "You're all set", body: 'That\'s the lay of the land. Dive in — and check the Utilities tab for the printer, slicer and Git tools when you need them.' },
     ];
   }
 

@@ -33,7 +33,7 @@ The PWA (`pwa/`) is a **reflection of the desktop app** (`renderer/` + `ipc/`). 
 - Data model / business logic (status, completion, filtering, sorting) → keep both in agreement
 - `tour.js` is the exception: mirrored **verbatim** (`renderer/tour.js` ≡ `pwa/tour.js`)
 
-Desktop-only (no PWA mirror): Electron main, IPC, OS/file/printer/slicer/serial integrations, Engineering utilities, email, the Raspberry Pi link. When in doubt, sync it.
+Desktop-only (no PWA mirror): Electron main, IPC, OS/file/printer/slicer/serial integrations, Utilities (the tab formerly "Engineering Utilities"), email, the Raspberry Pi link. When in doubt, sync it.
 
 ---
 
@@ -92,12 +92,12 @@ Desktop-only (no PWA mirror): Electron main, IPC, OS/file/printer/slicer/serial 
 | `gradescope.js` | Standalone CLI scraper (dev tool; the app uses `ipc/gradescope.js`) |
 
 **`ipc/`** — one module per namespace, `module.exports = function register(getMainWindow)`. Details: `ipc/CLAUDE.md`.
-`data` (load/save whitelist, shell, dialogs) · `files` · `git` · `github` · `gradescope` · `variate` · `calendar` (ICS feeds) · `outlook` · `email` (+`oauth` for Microsoft) · `claude` (Anthropic key, syllabus import) · `auth` (Google) · `printer` · `slicer` · `print-history` · `kicad-importer` · `utility-store` · `engink-mirror` · `file-merger` · `ftdi` (+`ftdi_helper.py`) · `uart-programs` · `wifi-checker` · `spell` · `os-theme` · `desktop-mode` · `share` (Share utility: Downloads save) · `circuit-lab` (Circuit Lab/Trace Designer dialogs) · `window` (titlebar controls) · `updates` · `release` (owner-only in-app release) · `contribute` · `pi-link` (Raspberry Pi companion: discover/pair/status/update; feeds `calendar.js` + `moonraker.js`)
+`data` (load/save whitelist, shell, dialogs) · `files` · `git` · `github` · `gradescope` · `variate` · `calendar` (ICS feeds) · `outlook` · `email` (+`oauth` for Microsoft) · `claude` (Anthropic key, syllabus import) · `auth` (Google) · `printer` · `slicer` · `print-history` · `kicad-importer` · `utility-store` · `engink-mirror` · `file-merger` · `video-studio` (Video + Photo Studio; ffmpeg) · `ftdi` (+`ftdi_helper.py`) · `uart-programs` · `wifi-checker` · `spell` · `os-theme` · `desktop-mode` · `share` (Share utility: Downloads save) · `clip-finder` (YouTube clip ranking + yt-dlp) · `clip-upload` (Clip Finder → YouTube posting: OAuth + upload queue) · `clipper-app` + `clip-owner` + `clip-secrets` (standalone **EngOrg Clipper** tray app, `--clipper`) · `circuit-lab` (Circuit Lab/Trace Designer dialogs) · `window` (titlebar controls) · `updates` · `release` (owner-only in-app release) · `contribute` · `pi-link` (Raspberry Pi companion: discover/pair/status/update; feeds `calendar.js` + `moonraker.js`)
 
 **`renderer/`** — globals loaded by `<script>` tags in `index.html` (order matters, no imports). Details: `renderer/CLAUDE.md`.
 Core: `app.js` (root, tabs, sync loops) · `data.js` (`dataManager`) · `firebase-sync.js` · `taskboard.js` (`viewRenderer`) · `components/add-note-modal.js` (`ModalManager` — owns **all** modals) · `settings.js` (popup modal) · `titlebar.js` · `window-split.js`.
 Views/features: `ecosystem.js` · `noteboard.js` · `timers.js` · `email.js` · `purchasing.js` · `stats.js` · `file-viewer.js` · `briefings.js` · `syllabus-import.js` · `print-tracker.js` · `share.js` (Share utility, also runs the app-wide inbox listener) · `onboarding.js` + `tour.js` · `spellcheck.js` · `theme-fx.js` · `updates.js`.
-Engineering utilities (desktop-only): `engineering.js` (registry) · `circuit-engine.js` + `circuit-sim.js` (Circuit Lab) · `trace-designer.js` · `thermo-engine.js` + `thermo-lab.js` (Thermo Lab) · `printer.js` · `slicer.js` · `cad-viewer.js` · `kicad-importer.js` · `git-manager.js` · `uart-bridge.js` · `wifi-checker.js` · `engink-mirror.js` · `file-merger.js`.
+Utilities tab (desktop-only; view id is still `engineering`, renamed from "Engineering Utilities" in the UI only): `engineering.js` (registry) · `circuit-engine.js` + `circuit-sim.js` (Circuit Lab) · `trace-designer.js` · `thermo-engine.js` + `thermo-lab.js` (Thermo Lab) · `printer.js` · `slicer.js` · `cad-viewer.js` · `kicad-importer.js` · `git-manager.js` · `uart-bridge.js` · `wifi-checker.js` · `engink-mirror.js` · `file-merger.js` · `video-studio.js` · `photo-studio.js` (miniPaint in `lib/minipaint/`) · `clip-finder.js` (Clip Finder, backed by `ipc/clip-finder.js`).
 
 **`pwa/`** — `app.js` (whole app), `styles.css`, `tour.js`, `sw.js`, `index.html`. Details: `pwa/CLAUDE.md`.
 

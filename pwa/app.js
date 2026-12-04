@@ -3385,6 +3385,12 @@ function wcopy(id, shown) {
 function psetWidget() {
   const keyRow = (id, from) => `<div class="pset-copy-key">${wcopy(id)}<span class="pset-copy-from">&larr; ${from}</span></div>`;
   return `<div class="pset-section">
+    <h3 class="pset-h3">Claude connector</h3>
+    <p class="pset-hint">Use the Claude app to see and change your board just by asking: &ldquo;move my thermo lab to Thursday at 3&rdquo;, &ldquo;what&rsquo;s due this week?&rdquo;, &ldquo;mark the PCB order done&rdquo;. It runs on your Claude plan, not API credits. In claude.ai open <b>Settings &rarr; Connectors &rarr; Add custom connector</b>, name it <b>EngOrg</b>, and paste this link. It then works in the Claude phone app too. Turn EngOrg on in a chat&rsquo;s <b>+</b> menu.</p>
+    <button class="btn-primary-full" id="pset-mcp-link" style="margin-top:8px">Copy connector link</button>
+    <p class="pset-hint" style="margin-top:8px">The link is private: anyone with it can read and change your notes and calendar.</p>
+  </div>
+  <div class="pset-section">
     <h3 class="pset-h3">Quick Note widget</h3>
     <p class="pset-hint">A sticky note on your iPhone home screen. Tap it and it asks for each part of the note in pop-ups (title, description, project, priority, category, due date), posts it, and drops you back on the home screen. Two parts, about 10 minutes in total. Tap any grey box to copy it.</p>
   </div>
@@ -3649,6 +3655,16 @@ function bindPsetEvents() {
       setTimeout(() => { label.textContent = 'Copy'; btn.classList.remove('copied'); }, 1600);
     }));
   }
+
+  // Claude connector (functions/mcp.js) — mirrors desktop Settings → Integrations
+  const mcpBtn = body.querySelector('#pset-mcp-link');
+  if (mcpBtn) mcpBtn.addEventListener('click', () => {
+    if (!auth.currentUser) { mcpBtn.textContent = 'Sign in first'; return; }
+    copyAsync(mcpBtn, 'Copy connector link', async () => {
+      const token = await getApiToken();
+      return token ? `https://us-central1-assistant-taskboard.cloudfunctions.net/mcp?token=${token}` : '';
+    });
+  });
 
   // Quick Note widget (Scriptable)
   const wTok = body.querySelector('#pset-widget-token');
@@ -4885,7 +4901,7 @@ function shareListHtml() {
   const list = shareFilter === 'all' ? shareItems : shareItems.filter(i => SHARE_KIND_OF[i.kind] === shareFilter);
   if (!shareItems.length) {
     return `<div class="shr-empty">${shareSvg(SHARE_IC.inbox, 34)}<div class="shr-empty-title">Nothing shared yet</div>
-      <div class="shr-empty-sub">Send something from here or from the desktop app (Engineering Utilities → Share). It shows up on every device you're signed in on.</div></div>`;
+      <div class="shr-empty-sub">Send something from here or from the desktop app (Utilities → Share). It shows up on every device you're signed in on.</div></div>`;
   }
   if (!list.length) return `<div class="shr-empty shr-empty-sm">No ${shareFilter} right now.</div>`;
   let html = '', day = '';

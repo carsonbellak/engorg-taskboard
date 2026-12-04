@@ -402,122 +402,16 @@ const enginkMirror = (() => {
     return await doc.save();
   }
 
-  function toBase64(bytes) {
-    let s = '';
-    for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-    return btoa(s);
-  }
-
-  function openAssignments() {
-    const projects = new Map((dataManager.projects || []).map(p => [p.id, p.courseShort || p.name || '']));
-    return (dataManager.tasks || [])
-      .filter(t => !t.completed && t.status !== 'done' && (t.category === 'assignment' || ['gradescope', 'variate', 'brightspace'].includes(t.source)))
-      .map(t => ({
-        t, course: projects.get(t.projectId) || '',
-        gs: !!(t.gradescopeCourseId && t.gradescopeAssignmentId),
-        url: ((t.links || []).find(l => /^https?:/.test(l.url || '')) || {}).url || '',
-      }))
-      .sort((a, b) => (!a.t.dueDate) - (!b.t.dueDate) || String(a.t.dueDate || '').localeCompare(String(b.t.dueDate || '')));
-  }
-
-  function dueLabel(d) {
-    if (!d) return 'no due date';
-    const day = new Date(String(d).slice(0, 10) + 'T00:00');
-    if (isNaN(day)) return 'due ' + d;
-    const today = new Date(); today.setHours(0, 0, 0, 0);
-    const n = Math.round((day - today) / 86400000);
-    const txt = n === 0 ? 'today' : n === 1 ? 'tomorrow' : n === -1 ? 'yesterday' : day.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-    return 'due ' + txt + (String(d).length > 11 ? ' ' + String(d).slice(11, 16) : '');
-  }
-
   function openSubmit() {
     if (!model.notebook) { alertCard('Open a notebook on your tablet first.'); return; }
-    const back = document.createElement('div');
-    back.className = 'engink-submit-back';
-    back.innerHTML = '<div class="engink-submit"><div class="engink-submit-head"><span>📤 Submit to an assignment</span><button class="engink-connect-x" data-x>×</button></div><div class="engink-submit-body"></div></div>';
-    document.body.appendChild(back);
-    const body = back.querySelector('.engink-submit-body');
-    const close = () => back.remove();
-    back.addEventListener('click', (e) => { if (e.target === back || e.target.closest('[data-x]')) close(); });
-
-    const list = () => {
-      const items = openAssignments();
-      body.innerHTML = items.length
-        ? '<div class="engink-submit-note">Which assignment is this notebook for?</div>' + items.slice(0, 80).map((it, i) => `
-            <button class="engink-submit-row" data-i="${i}">
-              <b>${escapeHtml(it.t.title || 'Untitled')}</b>
-              <span>${escapeHtml([({ gradescope: 'Gradescope', variate: 'Variate', brightspace: 'Brightspace' })[it.t.source] || 'Assignment', it.gs ? 'auto-submit' : '', it.course, dueLabel(it.t.dueDate)].filter(Boolean).join(' · '))}</span>
-            </button>`).join('')
-        : '<div class="engink-submit-note">No open assignments in EngOrg.</div>';
-      body.querySelectorAll('[data-i]').forEach(b => b.addEventListener('click', () => confirm(items[+b.dataset.i])));
-    };
-
-    const confirm = (it) => {
-      let only = null;
-      const pageNow = curPage();
-      const paint = () => body.querySelectorAll('[data-scope]').forEach(c => c.classList.toggle('active', (c.dataset.scope === 'page') === (only != null)));
-      body.innerHTML = `
-        <div class="engink-submit-title">${escapeHtml(it.t.title || 'Untitled')}</div>
-        <div class="engink-submit-note">${escapeHtml([it.course, dueLabel(it.t.dueDate)].filter(Boolean).join(' · '))}</div>
-        <div class="engink-submit-scope">
-          <button class="engink-btn" data-scope="all">Whole notebook (${model.notebook.pageCount} pages)</button>
-          <button class="engink-btn" data-scope="page">Just page ${pageNow + 1}</button>
-        </div>
-        <div class="engink-submit-note">${it.gs
-          ? 'Uploads to Gradescope and marks it done. If the assignment needs pages matched to questions, Gradescope opens so you can do that.'
-          : 'This one can’t be submitted automatically: you’ll save the PDF, then the assignment opens so you can upload it.'}</div>
-        <div class="engink-submit-actions">
-          <button class="engink-btn" data-back>Back</button>
-          <button class="engink-btn active" data-go>${it.gs ? 'Submit' : 'Save PDF & open assignment'}</button>
-        </div>`;
-      paint();
-      body.querySelectorAll('[data-scope]').forEach(c => c.addEventListener('click', () => { only = c.dataset.scope === 'page' ? pageNow : null; paint(); }));
-      body.querySelector('[data-back]').addEventListener('click', list);
-      body.querySelector('[data-go]').addEventListener('click', () => run(it, only));
-    };
-
-    const result = (title, html, actions) => {
-      body.innerHTML = `<div class="engink-submit-title">${escapeHtml(title)}</div><div class="engink-submit-note">${html}</div>
-        <div class="engink-submit-actions">${actions || ''}<button class="engink-btn active" data-done>Done</button></div>`;
-      body.querySelector('[data-done]').addEventListener('click', close);
-    };
-
-    const markDone = (t) => {
-      if (t.completed) return;
-      dataManager.updateTaskStatus(t.id, 'done').then(() => window.dispatchEvent(new CustomEvent('tasks-changed'))).catch(() => {});
-    };
-
-    const fallback = async (it, bytes, why) => {
-      const name = (model.notebook.title || 'Notebook').replace(/[^\w .-]/g, '').trim() + '.pdf';
-      const saved = await window.api.fileMerger.save(bytes, name).catch(() => null);
-      if (it.url) window.api.openExternal(it.url);
-      result('Not submitted automatically',
-        `${escapeHtml(why)}<br>${saved && saved.path ? 'Saved to ' + escapeHtml(saved.path) + '. ' : ''}${it.url ? 'The assignment is open in your browser, so upload it there.' : 'This note has no assignment link, so upload it yourself.'}`,
-        '<button class="engink-btn" data-mark>Mark it done</button>');
-      const m = body.querySelector('[data-mark]');
-      m.addEventListener('click', () => { markDone(it.t); m.textContent = 'Marked done ✓'; m.disabled = true; });
-    };
-
-    const run = async (it, only) => {
-      body.innerHTML = `<div class="engink-submit-title">${escapeHtml(it.t.title || 'Untitled')}</div><div class="engink-submit-note" data-status>Making the PDF…</div>`;
-      const status = body.querySelector('[data-status]');
-      let bytes;
-      try { bytes = await buildPdf(only); } catch (e) { result('Couldn’t make the PDF', escapeHtml(e.message || String(e))); return; }
-      if (!it.gs) { fallback(it, bytes, 'This assignment isn’t on Gradescope.'); return; }
-      status.textContent = 'Uploading to Gradescope…';
-      const res = await window.api.gradescope.submitPdf(it.t.gradescopeCourseId, it.t.gradescopeAssignmentId, toBase64(bytes),
-        (model.notebook.title || 'Notebook') + '.pdf').catch(e => ({ error: e.message }));
-      if (!res || res.error) { fallback(it, bytes, (res && res.error) || 'Gradescope didn’t accept it.'); return; }
-      markDone(it.t);
-      if (res.needsMatching && res.url) window.api.openExternal(res.url);
-      result(res.needsMatching ? 'Uploaded: match your pages' : 'Submitted',
-        res.needsMatching ? 'It’s uploaded and marked done. Gradescope is open in your browser so you can assign pages to questions.' : 'Submitted to Gradescope and marked done.',
-        res.url ? '<button class="engink-btn" data-open>Open in Gradescope</button>' : '');
-      const o = body.querySelector('[data-open]');
-      if (o) o.addEventListener('click', () => window.api.openExternal(res.url));
-    };
-
-    list();
+    if (typeof assignmentSubmit === 'undefined') return;
+    assignmentSubmit.openDialog({
+      what: 'notebook',
+      pageCount: model.notebook.pageCount,
+      currentPage: curPage(),
+      buildPdf,
+      filename: (model.notebook.title || 'Notebook').replace(/[^\w .-]/g, '').trim() + '.pdf',
+    });
   }
 
   function alertCard(msg) {

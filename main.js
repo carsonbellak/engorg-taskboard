@@ -1,4 +1,12 @@
 const { app, BrowserWindow, shell, Menu, MenuItem, ipcMain, screen } = require('electron');
+
+// `--clipper`: run as the standalone EngOrg Clipper (Clip Finder's background work, tray only,
+// its own profile and startup entry) instead of the app. Nothing below runs in that process.
+if (process.argv.includes('--clipper')) {
+  require('./ipc/clipper-app').run();
+  return; // eslint-disable-line no-unreachable -- CommonJS module scope
+}
+
 const path = require('path');
 const fs = require('fs');
 const config = require('./config');
@@ -31,6 +39,9 @@ const registerUpdates       = require('./ipc/updates');
 const registerWindow        = require('./ipc/window');
 const registerEnginkMirror  = require('./ipc/engink-mirror');
 const registerFileMerger    = require('./ipc/file-merger');
+const registerVideoStudio   = require('./ipc/video-studio');
+const registerClipFinder    = require('./ipc/clip-finder');
+const registerClipUpload    = require('./ipc/clip-upload');
 const registerHandwriter    = require('./ipc/handwriter');
 const registerCircuitLab    = require('./ipc/circuit-lab');
 const registerRelease       = require('./ipc/release');
@@ -58,8 +69,15 @@ async function acquireSingleInstance() {
   }
   return false;
 }
-app.on('second-instance', () => {
+// --open-clip-finder [--clip-step=<screen>] (from the EngOrg Clipper) → show Clip Finder.
+function openClipFinder(argv) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  const m = (argv || []).map(a => /^--clip-step=(w+)$/.exec(a)).find(Boolean);
+  mainWindow.webContents.send('clipFinder:open', m ? { step: m[1] } : {});
+}
+app.on('second-instance', (event, argv) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if ((argv || []).includes('--open-clip-finder')) setTimeout(() => openClipFinder(argv), 300);
   // Desktop + normal window: a relaunch brings the (possibly hidden) normal window back.
   if (registerDesktopMode.isActive() && !registerDesktopMode.hasSeparateWindow()) { registerDesktopMode.reveal(); return; }
   if (mainWindow.isMinimized()) mainWindow.restore();
@@ -156,6 +174,10 @@ function createWindow() {
 
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   wireAppWebContents(mainWindow);
+  // Opened by the EngOrg Clipper (tray / notification): go to Clip Finder once the app is up.
+  if (process.argv.includes('--open-clip-finder')) {
+    mainWindow.webContents.once('did-finish-load', () => setTimeout(() => openClipFinder(process.argv), 2500));
+  }
 
   // Desktop mode with "keep a normal window too": the desktop lives in its own window, so
   // closing this one just tucks it away (a relaunch or turning desktop mode off brings it
@@ -307,6 +329,9 @@ app.whenReady().then(async () => {
   registerWindow(getMainWindow);
   registerEnginkMirror(getMainWindow);
   registerFileMerger(getMainWindow);
+  registerVideoStudio(getMainWindow);
+  registerClipFinder(getMainWindow);
+  registerClipUpload(getMainWindow);
   registerHandwriter(getMainWindow);
   registerCircuitLab(getMainWindow);
   registerRelease();

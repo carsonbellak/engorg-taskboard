@@ -39,7 +39,7 @@
       <button class="header-tab" data-view="purchasing">&#128230; Purchases</button>
       <button class="header-tab" data-view="stats">&#128202; Stats</button>
       <button class="header-tab" data-view="files">&#128193; Files</button>
-      <button class="header-tab" data-view="engineering">&#128295; Engineering Utilities</button>
+      <button class="header-tab" data-view="engineering">&#128295; Utilities</button>
       <button id="btn-tab-lock" class="tab-lock-btn" title="Lock tab order">&#128275;</button>
     </div>
     <div id="chrome-tabs" class="chrome-tabs"></div>
@@ -272,6 +272,7 @@
           <div class="eng-content">
             <!-- Built-in utility mount points (kept as distinct ids so existing
                  controllers + the always-on camera bridge keep working). -->
+            <div id="eng-util-home" class="eng-util-pane"><div id="view-utility-home"></div></div>
             <div id="eng-util-printer" class="eng-util-pane"><div id="view-printer"></div></div>
             <div id="eng-util-slicer" class="eng-util-pane"><div id="view-slicer"></div></div>
             <div id="eng-util-kicad-importer" class="eng-util-pane"><div id="view-kicad-importer"></div></div>
@@ -284,6 +285,9 @@
             <div id="eng-util-circuit-lab" class="eng-util-pane"><div id="view-circuit-lab"></div></div>
             <div id="eng-util-trace-designer" class="eng-util-pane"><div id="view-trace-designer"></div></div>
             <div id="eng-util-thermo-lab" class="eng-util-pane"><div id="view-thermo-lab"></div></div>
+            <div id="eng-util-video-studio" class="eng-util-pane"><div id="view-video-studio"></div></div>
+            <div id="eng-util-photo-studio" class="eng-util-pane"><div id="view-photo-studio"></div></div>
+            <div id="eng-util-clip-finder" class="eng-util-pane"><div id="view-clip-finder"></div></div>
             <div id="eng-util-share" class="eng-util-pane"><div id="view-share"></div></div>
             <div id="eng-util-store" class="eng-util-pane"><div id="view-utility-store"></div></div>
           </div>
@@ -607,6 +611,9 @@
   <script src="trace-designer.js"></script>
   <script src="thermo-engine.js"></script>
   <script src="thermo-lab.js"></script>
+  <script src="video-studio.js"></script>
+  <script src="photo-studio.js"></script>
+  <script src="clip-finder.js"></script>
   <script src="spellcheck.js"></script>
   <script src="engineering.js"></script>
   <script src="settings.js"></script>

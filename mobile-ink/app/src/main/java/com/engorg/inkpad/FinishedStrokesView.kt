@@ -1,5 +1,6 @@
 package com.engorg.inkpad
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -14,15 +15,19 @@ import android.graphics.PointF
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
+import android.graphics.RenderNode
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.LruCache
 import android.view.View
 import java.io.File
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
@@ -50,7 +55,20 @@ class FinishedStrokesView(context: Context) : View(context) {
         val fine: List<Path> = emptyList(), // shape detail drawn thinner than the outline (axis tick marks)
         val hidden: List<Path> = emptyList(), // a 3D solid's back edges, always drawn dashed
         val fills: List<FillPath> = emptyList(), // painted areas under the outline, back to front
-    )
+    ) {
+        /** Page-local bounds of [points] (recs are immutable, so it's worked out once). Lets the
+         *  eraser and the renderer skip far-away strokes without walking every point. */
+        val bounds: RectF by lazy(LazyThreadSafetyMode.NONE) {
+            val r = RectF(Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE)
+            for (p in points) { if (p.x < r.left) r.left = p.x; if (p.x > r.right) r.right = p.x; if (p.y < r.top) r.top = p.y; if (p.y > r.bottom) r.bottom = p.y }
+            if (r.left > r.right) r.setEmpty()
+            r
+        }
+        /** [bounds] grown by the ink's reach (half the widest brush, the curve's overshoot), for culling. */
+        val inkBounds: RectF by lazy(LazyThreadSafetyMode.NONE) {
+            RectF(bounds).apply { val pad = widthPx * 1.6f + 4f; inset(-pad, -pad) }
+        }
+    }
 
     /** A painted area of a shape (page-local path) and its outline color (0 = none). */
     class FillPath(val path: Path, val color: Int, val edge: Int = 0)
@@ -92,6 +110,15 @@ class FinishedStrokesView(context: Context) : View(context) {
         const val PAGE_H = 1056f  // 11in  * 96
         const val GAP = 56f       // space between stacked pages (world units)
         const val ADD_TILE_H = 150f
+
+        // Ink layers (see InkLayers): pages with fewer recs than this just draw directly.
+        private const val LAYER_MIN_RECS = 120
+        private const val FOLD_MAX = 48            // live-drawn new strokes before they're folded into the layer
+        private const val IDLE_FOLD_MS = 1200L     // ...or once the pen has rested this long
+        private const val SETTLE_MS = 180L         // a zoom has stopped once the scale holds this long
+        private const val CHURN_MS = 400L          // edits closer together than this draw directly (see InkLayers)
+        private const val MAX_LAYER_SIDE = 4096f   // px; within every GPU's texture limit
+        private const val MAX_LAYER_PX = 9_000_000f // ~36 MB a layer: a whole page at fit-width on a big tablet
 
         /** Catmull-Rom smoothed path through page-local points (for handwriting). */
         fun buildPath(pts: List<PointF>): Path {
@@ -341,12 +368,12 @@ class FinishedStrokesView(context: Context) : View(context) {
     }
 
     var pages: List<Page> = listOf(Page())
-        set(value) { field = value; invalidate() }
+        set(value) { field = value; layers?.clear(); invalidate() }
 
     var paperStyle = PaperStyle.GRID
         set(v) { field = v; invalidate() }
     var pageColor = Color.WHITE
-        set(v) { field = v; invalidate() }
+        set(v) { field = v; layers?.invalidateAll(); invalidate() }   // graph cards draw against it
     var backdrop = Color.rgb(0xE9, 0xEA, 0xEC)
     var accent = Color.rgb(0x81, 0x8C, 0xF8)
     var textColor = Color.rgb(0x3A, 0x41, 0x4E)
@@ -398,7 +425,10 @@ class FinishedStrokesView(context: Context) : View(context) {
     private val addTilePaint = Paint().apply { isAntiAlias = true; style = Paint.Style.STROKE; strokeWidth = 3f; pathEffect = DashPathEffect(floatArrayOf(16f, 12f), 0f) }
     private val addTileText = Paint().apply { isAntiAlias = true; textAlign = Paint.Align.CENTER; typeface = android.graphics.Typeface.DEFAULT_BOLD }
 
-    fun setTransform(s: Float, x: Float, y: Float) { scale = s; tx = x; ty = y; invalidate() }
+    fun setTransform(s: Float, x: Float, y: Float) {
+        if (s != scale) lastScaleChange = SystemClock.uptimeMillis()
+        scale = s; tx = x; ty = y; invalidate()
+    }
 
     fun pageTop(i: Int) = i * (PAGE_H + GAP)
     fun docHeight(): Float = if (pages.isEmpty()) PAGE_H else pages.size * (PAGE_H + GAP) - GAP
@@ -462,7 +492,13 @@ class FinishedStrokesView(context: Context) : View(context) {
         val r2 = radius * radius
         val recs = pages[page].recs
         val before = recs.size
-        recs.removeAll { rec -> rec.shape?.type != ShapeType.TABLE && rec.shape?.type != ShapeType.GRAPH && rec.points.any { val dx = it.x - x; val dy = it.y - y; dx * dx + dy * dy <= r2 } }
+        recs.removeAll { rec ->
+            val b = rec.bounds
+            // The bounds check first: on a dense page it skips nearly every stroke without touching its points.
+            x >= b.left - radius && x <= b.right + radius && y >= b.top - radius && y <= b.bottom + radius &&
+                rec.shape?.type != ShapeType.TABLE && rec.shape?.type != ShapeType.GRAPH &&
+                rec.points.any { val dx = it.x - x; val dy = it.y - y; dx * dx + dy * dy <= r2 }
+        }
         val changed = recs.size != before
         if (changed) invalidate()
         return changed
@@ -480,12 +516,19 @@ class FinishedStrokesView(context: Context) : View(context) {
         val lum = (0.299 * Color.red(pageColor) + 0.587 * Color.green(pageColor) + 0.114 * Color.blue(pageColor)) / 255.0
         val save = canvas.save()
         if (spec.rot != 0f) canvas.rotate(spec.rot, spec.pivot.x, spec.pivot.y)
-        GraphCardRenderer.draw(canvas, card, box, lum < 0.5, syncCards) { postInvalidate() }
+        // The curves arrive later; a cached ink layer holding the card must be re-recorded to show them.
+        GraphCardRenderer.draw(canvas, card, box, lum < 0.5, syncCards) { post { layers?.invalidateAll(); invalidate() } }
         canvas.restoreToCount(save)
     }
 
-    private fun drawRecs(canvas: Canvas, page: Page) {
-        for (rec in page.recs) {
+    /**
+     * Draw [recs] from index [from] in page-local space. With [cull] (page-local), freehand strokes
+     * entirely outside it are skipped: zoomed in on a packed page, most of the ink is off-screen.
+     */
+    private fun drawRecs(canvas: Canvas, recs: List<Rec>, from: Int = 0, cull: RectF? = null) {
+        for (k in from until recs.size) {
+            val rec = recs[k]
+            if (cull != null && rec.shape == null && !RectF.intersects(cull, rec.inkBounds)) continue
             if (rec.shape?.type == ShapeType.GRAPH) { drawGraphCard(canvas, rec.shape!!); continue }
             if (rec.shape != null) {
                 // Parametric shapes draw as a crisp solid pen line — or a dashed one when flagged.
@@ -545,6 +588,8 @@ class FinishedStrokesView(context: Context) : View(context) {
         super.onDraw(canvas)
         canvas.drawColor(backdrop)
         val vh = height.toFloat()
+        val useLayers = layers?.takeIf { canvas.isHardwareAccelerated }
+        useLayers?.beginFrame()
         for (i in pages.indices) {
             val l = tx
             val t = ty + scale * pageTop(i)
@@ -558,14 +603,161 @@ class FinishedStrokesView(context: Context) : View(context) {
             val save = canvas.save()
             canvas.clipRect(l, t, r, b)
             drawPaper(canvas, l, t, scale)
-            canvas.concat(pageMatrix(i))
-            drawRecs(canvas, pages[i])
-            if (annotations.isNotEmpty()) drawAnnots(canvas, i)
+            // The part of the page on screen, page-local (what the ink is culled to).
+            visRect.set(-tx / scale, -t / scale, (width - tx) / scale, (vh - t) / scale)
+            if (!visRect.intersect(0f, 0f, PAGE_W, PAGE_H)) visRect.set(0f, 0f, PAGE_W, PAGE_H)
+            val page = pages[i]
+            if (useLayers == null || page.recs.size < LAYER_MIN_RECS || !useLayers.draw(canvas, i, page, visRect)) {
+                val s2 = canvas.save()
+                canvas.concat(pageMatrix(i))
+                drawRecs(canvas, page.recs, 0, visRect)
+                canvas.restoreToCount(s2)
+            }
+            if (annotations.isNotEmpty()) { canvas.concat(pageMatrix(i)); drawAnnots(canvas, i) }
             canvas.restoreToCount(save)
             canvas.drawRect(l, t, r, b, borderPaint)
         }
+        useLayers?.endFrame()
         drawAddTile(canvas, vh)
         drawOverlay(canvas)
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        layers?.clear()   // give the GPU memory back; the layers are rebuilt on the next draw
+    }
+
+    private val visRect = RectF()
+
+    /** Ink layers for dense pages (API 29+, where RenderNode is public); older devices draw directly. */
+    private val layers: InkLayers? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) InkLayers() else null
+    private var lastScaleChange = 0L
+
+    /**
+     * A dense page's finished ink, recorded once into a GPU layer. Without it every frame replays every
+     * stroke as its own filled path, and a frame is drawn for each pen move (the wet ink is a sibling
+     * view, so redrawing it redraws this one too). A packed cheat-sheet page (~8k strokes, ~900k path
+     * segments) made writing, panning and every pen-up crawl. With it a frame is one textured quad.
+     *
+     * - The layer holds an exact list of recs, compared by identity (recs are immutable; edits swap in
+     *   new ones). Recs added after it are the "tail", drawn live on top, and folded into the layer
+     *   once there are [FOLD_MAX] of them or the pen has rested [IDLE_FOLD_MS]. So a new stroke costs
+     *   one stroke, not the page. Any other change (erase, move, undo) re-records the layer.
+     * - The layer covers the whole page when it fits in [MAX_LAYER_PX]; zoomed in further it covers
+     *   what's on screen plus a margin, and is re-recorded once you pan out of that.
+     * - While a pinch is under way the old layer is stretched (soft for a moment) rather than
+     *   re-rendered on every frame; it's re-recorded sharp [SETTLE_MS] after the zoom stops.
+     */
+    @SuppressLint("NewApi")   // only ever constructed on API 29+ (see [layers])
+    private inner class InkLayers {
+        private inner class Entry {
+            val node = RenderNode("ink").apply { setUseCompositingLayer(true, null) }
+            var held: Array<Rec> = emptyArray()
+            var valid = false
+            val region = RectF()   // page-local area the layer covers
+            var scale = 0f         // zoom it was recorded at
+            var tail = 0
+            var tailAt = 0L
+            var builtAt = 0L       // when it was last re-recorded
+            var frame = 0
+        }
+        private val entries = java.util.IdentityHashMap<Page, Entry>()
+        private var frame = 0
+
+        fun beginFrame() { frame++ }
+
+        /** Drop the layers of pages that scrolled off screen. */
+        fun endFrame() {
+            val it = entries.values.iterator()
+            while (it.hasNext()) { val e = it.next(); if (e.frame != frame) { e.node.discardDisplayList(); it.remove() } }
+        }
+
+        fun invalidateAll() { for (e in entries.values) e.valid = false }
+
+        fun clear() { for (e in entries.values) e.node.discardDisplayList(); entries.clear() }
+
+        /** Draw [page]'s ink from its layer (re-recording it if needed). False = draw it directly this frame. */
+        fun draw(canvas: Canvas, i: Int, page: Page, vis: RectF): Boolean {
+            val e = entries.getOrPut(page) { Entry() }
+            e.frame = frame
+            val now = SystemClock.uptimeMillis()
+            val recs = page.recs
+            val tail = if (e.valid) tailOf(e.held, recs) else -1
+            val usable = tail >= 0 && e.region.contains(vis)
+            if (usable && e.scale == scale) {
+                if (tail != e.tail) { e.tail = tail; e.tailAt = now; if (tail > 0) postInvalidateDelayed(IDLE_FOLD_MS + 20) }
+                val fold = tail > FOLD_MAX || (tail > 0 && now - e.tailAt >= IDLE_FOLD_MS)
+                if (!fold) { composite(canvas, i, e, recs, recs.size - tail, vis); return true }
+            } else if (now - lastScaleChange < SETTLE_MS) {
+                // Mid-zoom: stretch what we have, or draw directly if it doesn't cover the view; sharpen after.
+                postInvalidateDelayed(SETTLE_MS + 20)
+                if (!usable) return false
+                composite(canvas, i, e, recs, recs.size - tail, vis); return true
+            }
+            if (tail < 0 && now - e.builtAt < CHURN_MS) {
+                // Edits on every frame (erasing, dragging a selection): re-recording the whole layer each
+                // time would cost more than drawing directly, so do that and rebuild once they stop.
+                postInvalidateDelayed(CHURN_MS + 20)
+                return false
+            }
+            record(e, recs, vis)
+            e.builtAt = now
+            composite(canvas, i, e, recs, recs.size, vis)
+            return true
+        }
+
+        /** How many recs were appended after [held], or -1 when [recs] isn't [held] plus additions. */
+        private fun tailOf(held: Array<Rec>, recs: List<Rec>): Int {
+            if (recs.size < held.size) return -1
+            for (k in held.indices) if (recs[k] !== held[k]) return -1
+            return recs.size - held.size
+        }
+
+        private fun record(e: Entry, recs: List<Rec>, vis: RectF) {
+            val region = layerRegion(vis)
+            val w = ceil(region.width() * scale).toInt().coerceAtLeast(1)
+            val h = ceil(region.height() * scale).toInt().coerceAtLeast(1)
+            e.node.setPosition(0, 0, w, h)
+            val c = e.node.beginRecording(w, h)
+            try {
+                c.scale(scale, scale)
+                c.translate(-region.left, -region.top)
+                drawRecs(c, recs, 0, region)
+            } finally { e.node.endRecording() }
+            e.held = recs.toTypedArray(); e.region.set(region); e.scale = scale
+            e.valid = true; e.tail = 0
+        }
+
+        private fun composite(canvas: Canvas, i: Int, e: Entry, recs: List<Rec>, tailFrom: Int, vis: RectF) {
+            val ox = tx + scale * e.region.left
+            val oy = ty + scale * (pageTop(i) + e.region.top)
+            val save = canvas.save()
+            if (e.scale == scale) canvas.translate(Math.round(ox).toFloat(), Math.round(oy).toFloat())   // whole pixels: no resampling blur
+            else { canvas.translate(ox, oy); val k = scale / e.scale; canvas.scale(k, k) }
+            canvas.drawRenderNode(e.node)
+            canvas.restoreToCount(save)
+            if (tailFrom < recs.size) {
+                val s2 = canvas.save()
+                canvas.concat(pageMatrix(i))
+                drawRecs(canvas, recs, tailFrom, vis)
+                canvas.restoreToCount(s2)
+            }
+        }
+
+        /** The page area to put in a layer: all of it if that fits, else the view plus what margin fits. */
+        private fun layerRegion(vis: RectF): RectF {
+            val pw = PAGE_W * scale; val ph = PAGE_H * scale
+            if (pw <= MAX_LAYER_SIDE && ph <= MAX_LAYER_SIDE && pw * ph <= MAX_LAYER_PX) return RectF(0f, 0f, PAGE_W, PAGE_H)
+            val out = RectF()
+            var m = 0.5f
+            while (true) {
+                out.set(vis.left - vis.width() * m, vis.top - vis.height() * m, vis.right + vis.width() * m, vis.bottom + vis.height() * m)
+                out.intersect(0f, 0f, PAGE_W, PAGE_H)
+                val w = out.width() * scale; val h = out.height() * scale
+                if (m == 0f || (w <= MAX_LAYER_SIDE && h <= MAX_LAYER_SIDE && w * h <= MAX_LAYER_PX)) return out
+                m = if (m < 0.05f) 0f else m * 0.6f
+            }
+        }
     }
 
     // ---------- drawing analysis: value labels + result overlay ----------
@@ -707,7 +899,7 @@ class FinishedStrokesView(context: Context) : View(context) {
         drawPaper(canvas, 0f, 0f, s)
         canvas.concat(Matrix().apply { setScale(s, s) })
         syncCards = true
-        try { drawRecs(canvas, pages[i]) } finally { syncCards = false }
+        try { drawRecs(canvas, pages[i].recs) } finally { syncCards = false }
         canvas.restoreToCount(save)
     }
 
@@ -725,6 +917,8 @@ class FinishedStrokesView(context: Context) : View(context) {
         addTileText.textSize = (20f * scale).coerceIn(16f, 30f)
         canvas.drawText("+  Add page", (l + r) / 2f, (t + b) / 2f + addTileText.textSize / 3f, addTileText)
     }
+
+    private val paperClip = android.graphics.Rect()
 
     private fun drawPaper(canvas: Canvas, l: Float, t: Float, s: Float) {
         if (paperStyle == PaperStyle.PLAIN) return
@@ -755,10 +949,19 @@ class FinishedStrokesView(context: Context) : View(context) {
                 // Radius tracks the zoom (≈1.35 page-units) so the dots stay proportional as you
                 // zoom into a page instead of pinning to a tiny 3.6px cap and looking like specks.
                 val r = if (half) (0.95f * s).coerceIn(1.2f, 10f) else (1.35f * s).coerceIn(1.6f, 14f)
+                // Only the dots in the clip: zoomed in, the rest of the page's thousands are off screen.
+                if (!canvas.getClipBounds(paperClip)) return
                 var yw = dsp
                 while (yw < PAGE_H) {
-                    var xw = dsp
-                    while (xw < PAGE_W) { canvas.drawCircle(l + xw * s, t + yw * s, r, paperPaint); xw += dsp }
+                    val ys = t + yw * s
+                    if (ys >= paperClip.top - r && ys <= paperClip.bottom + r) {
+                        var xw = dsp
+                        while (xw < PAGE_W) {
+                            val xs = l + xw * s
+                            if (xs >= paperClip.left - r && xs <= paperClip.right + r) canvas.drawCircle(xs, ys, r, paperPaint)
+                            xw += dsp
+                        }
+                    }
                     yw += dsp
                 }
             }

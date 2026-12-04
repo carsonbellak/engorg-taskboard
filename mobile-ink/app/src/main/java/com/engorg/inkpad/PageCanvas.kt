@@ -1885,36 +1885,62 @@ class PageCanvas(context: Context, private val store: NotebookStore, private val
 
     private fun saveMeta() { notebook.paper = finishedView.paperStyle.name; notebook.pageColor = finishedView.pageColor; store.save() }
 
-    /** Serialize a page's recs to the on-disk JSON string. Pure — safe to run on the writer thread. */
-    private fun serializeRecs(recs: List<FinishedStrokesView.Rec>): String = recsToJson(recs).toString()
+    /**
+     * Write a page's recs as the on-disk JSON. Pure — safe to run on the writer thread. Same document
+     * [recsToJson] builds, but freehand ink (nearly all of a dense page) is streamed straight out:
+     * building a JSONArray per point turned every pen-up on a packed page into ~a million throwaway
+     * objects (GC pauses on the UI thread) and ~13 MB of 17-digit doubles. Floats print in their
+     * shortest round-trip form, so a reload gives back the exact same coordinates.
+     */
+    private fun writeRecs(out: Appendable, recs: List<FinishedStrokesView.Rec>) {
+        out.append("{\"strokes\":[")
+        for ((n, rec) in recs.withIndex()) {
+            if (n > 0) out.append(',')
+            if (rec.shape != null) { out.append(recToJson(rec).toString()); continue }
+            out.append("{\"c\":").append(rec.color.toString()).append(",\"w\":"); jsonNum(out, rec.widthPx)
+            out.append(",\"h\":").append(rec.highlighter.toString()).append(",\"k\":\"f\"")
+            if (rec.brush != Brush.PEN) out.append(",\"b\":\"").append(rec.brush.name).append('"')
+            out.append(",\"p\":[")
+            for ((k, p) in rec.points.withIndex()) {
+                if (k > 0) out.append(',')
+                out.append('['); jsonNum(out, p.x); out.append(','); jsonNum(out, p.y); out.append(']')
+            }
+            out.append("]}")
+        }
+        out.append("]}")
+    }
+
+    private fun jsonNum(out: Appendable, v: Float) { out.append(if (v.isFinite()) v.toString() else "0") }
 
     private fun recsToJson(recs: List<FinishedStrokesView.Rec>): JSONObject {
         val arr = JSONArray()
-        for (rec in recs) {
-            val o = JSONObject().put("c", rec.color).put("w", rec.widthPx.toDouble()).put("h", rec.highlighter)
-            if (rec.shape != null) {
-                o.put("k", "s").put("t", rec.shape.type.name)
-                if (rec.shape.dashed) o.put("d", true)
-                if (!rec.shape.hashed) o.put("nh", true)
-                if (rec.shape.type == ShapeType.TABLE) o.put("tr", rec.shape.rows).put("tc", rec.shape.cols).put("tb", rec.shape.border)
-                if (rec.shape.rot != 0f) o.put("r", rec.shape.rot.toDouble()).put("pv", JSONArray().put(rec.shape.pivot.x.toDouble()).put(rec.shape.pivot.y.toDouble()))
-                rec.shape.solid?.let { o.put("sd", it.params.toJson()).put("sr", Solid.rToJson(it.r)).put("sz", it.size.toDouble()) }
-                rec.shape.graph?.let { o.put("g", it.toJson()) }
-                if (rec.shape.fillColor != 0) o.put("fc", rec.shape.fillColor)
-                rec.shape.symbol?.let { o.put("sy", it.name); if (rec.shape.symScale != 1f) o.put("ss", rec.shape.symScale.toDouble()); if (it.kind == SymKind.STRIP) o.put("sl", true) }
-                rec.shape.props?.takeIf { it.length() > 0 }?.let { o.put("pr", it) }
-                rec.shape.solid?.fill?.takeIf { !it.isEmpty }?.let { o.put("sf", it.toJson()) }
-                val va = JSONArray(); for (v in rec.shape.verts) va.put(JSONArray().put(v.x.toDouble()).put(v.y.toDouble()))
-                o.put("v", va)
-            } else {
-                o.put("k", "f")
-                if (rec.brush != Brush.PEN) o.put("b", rec.brush.name)
-                val pa = JSONArray(); for (p in rec.points) pa.put(JSONArray().put(p.x.toDouble()).put(p.y.toDouble()))
-                o.put("p", pa)
-            }
-            arr.put(o)
-        }
+        for (rec in recs) arr.put(recToJson(rec))
         return JSONObject().put("strokes", arr)
+    }
+
+    private fun recToJson(rec: FinishedStrokesView.Rec): JSONObject {
+        val o = JSONObject().put("c", rec.color).put("w", rec.widthPx.toDouble()).put("h", rec.highlighter)
+        if (rec.shape != null) {
+            o.put("k", "s").put("t", rec.shape.type.name)
+            if (rec.shape.dashed) o.put("d", true)
+            if (!rec.shape.hashed) o.put("nh", true)
+            if (rec.shape.type == ShapeType.TABLE) o.put("tr", rec.shape.rows).put("tc", rec.shape.cols).put("tb", rec.shape.border)
+            if (rec.shape.rot != 0f) o.put("r", rec.shape.rot.toDouble()).put("pv", JSONArray().put(rec.shape.pivot.x.toDouble()).put(rec.shape.pivot.y.toDouble()))
+            rec.shape.solid?.let { o.put("sd", it.params.toJson()).put("sr", Solid.rToJson(it.r)).put("sz", it.size.toDouble()) }
+            rec.shape.graph?.let { o.put("g", it.toJson()) }
+            if (rec.shape.fillColor != 0) o.put("fc", rec.shape.fillColor)
+            rec.shape.symbol?.let { o.put("sy", it.name); if (rec.shape.symScale != 1f) o.put("ss", rec.shape.symScale.toDouble()); if (it.kind == SymKind.STRIP) o.put("sl", true) }
+            rec.shape.props?.takeIf { it.length() > 0 }?.let { o.put("pr", it) }
+            rec.shape.solid?.fill?.takeIf { !it.isEmpty }?.let { o.put("sf", it.toJson()) }
+            val va = JSONArray(); for (v in rec.shape.verts) va.put(JSONArray().put(v.x.toDouble()).put(v.y.toDouble()))
+            o.put("v", va)
+        } else {
+            o.put("k", "f")
+            if (rec.brush != Brush.PEN) o.put("b", rec.brush.name)
+            val pa = JSONArray(); for (p in rec.points) pa.put(JSONArray().put(p.x.toDouble()).put(p.y.toDouble()))
+            o.put("p", pa)
+        }
+        return o
     }
 
     /** Queue a page write on the background writer, coalescing bursts to the newest snapshot. */
@@ -1930,7 +1956,7 @@ class PageCanvas(context: Context, private val store: NotebookStore, private val
         try {
             ioExecutor.execute {
                 val recs = pendingPages.remove(pageId) ?: return@execute    // a newer save already handled it
-                try { store.pageFile(pageId).writeText(serializeRecs(recs)) }
+                try { store.pageFile(pageId).bufferedWriter().use { writeRecs(it, recs) } }
                 catch (e: Exception) { Log.e("Ink", "save page failed", e) }
             }
         } catch (_: Exception) { }   // executor shutting down mid-save — flushSaves() will catch it

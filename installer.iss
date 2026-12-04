@@ -17,7 +17,7 @@
 #define MyAppURL "https://assistant-taskboard.web.app"
 ; launch.vbs runs the app with no visible console window (see View > Show Console in-app)
 #define MyAppExeName "launch.vbs"
-; Engineering Utilities — the Utility Store pulls its catalog from this GitHub repo.
+; Utilities — the Utility Store pulls its catalog from this GitHub repo.
 ; Keep in sync with UTILITY_STORE_CATALOG_URL in config.js.
 #define MyUtilitiesRepoURL "https://github.com/carsonbellak/engorg-taskboard/tree/main/utilities"
 #define MyUtilitiesCatalogURL "https://raw.githubusercontent.com/carsonbellak/engorg-taskboard/main/utilities/catalog.json"
@@ -115,7 +115,7 @@ Type: filesandordirs; Name: "{app}\node_modules"
 
 [Code]
 { ---------------------------------------------------------------------------
-  Engineering Utilities — a dedicated wizard screen that explains the built-in
+  Utilities — a dedicated wizard screen that explains the built-in
   utilities, points the user at the in-app Utility Store for adding more, and
   links to the GitHub repo the store pulls its (auto-updating) catalog from.
   --------------------------------------------------------------------------- }
@@ -136,7 +136,7 @@ var
   StoreNote: TNewStaticText;
 begin
   UtilitiesPage := CreateCustomPage(wpSelectComponents,
-    'Engineering Utilities',
+    'Utilities',
     'Modular engineering tools — expandable any time from the Utility Store');
 
   Intro := TNewStaticText.Create(WizardForm);
@@ -148,12 +148,12 @@ begin
   Intro.WordWrap := True;
   Intro.Height := ScaleY(130);
   Intro.Caption :=
-    'EngOrg includes a set of built-in Engineering Utilities:' + #13#10 +
+    'EngOrg includes a set of built-in Utilities:' + #13#10 +
     '       3D Printer  —  Moonraker status, live camera, print controls' + #13#10 +
     '       Slicer  —  slice models with OrcaSlicer and send to the printer' + #13#10 +
     '       KiCad Importer  —  consolidate UltraLibrarian / SnapMagic ZIPs' + #13#10 +
     '       WiFi Checker  —  ping + SSH meter scans, temp shutdown, scheduled pings' + #13#10 + #13#10 +
-    'After installation, open the Engineering Utilities tab and turn on whichever ' +
+    'After installation, open the Utilities tab and turn on whichever ' +
     'tools you need.';
 
   StoreNote := TNewStaticText.Create(WizardForm);
@@ -166,7 +166,7 @@ begin
   StoreNote.Height := ScaleY(56);
   StoreNote.Caption :=
     'Need more? Additional utilities can be installed at any time through the ' +
-    'built-in Utility Store (Engineering Utilities tab > Utility Store). The store ' +
+    'built-in Utility Store (Utilities tab > Utility Store). The store ' +
     'pulls its catalog from GitHub, so new and updated utilities appear ' +
     'automatically — no reinstall required. Browse the catalog:';
 

@@ -80,6 +80,8 @@
     { label: '⏻ Quit', className: 'tb-menu-quit', title: 'Quit EngOrg and end all its processes', onClick: () => api.menu.action('quitAll') },
     // Direct-action button (no dropdown): opens the companion web app in the browser.
     { label: '🌐 Web App', onClick: () => api.openExternal('https://assistant-taskboard.firebaseapp.com') },
+    // Direct-action button: opens Clip Finder on whatever step you're up to.
+    { label: '✂️ Clips', title: 'Open Clip Finder', onClick: () => { if (typeof clipFinder !== 'undefined') clipFinder.openAt(); } },
   ];
 
   const bar = document.getElementById('titlebar');

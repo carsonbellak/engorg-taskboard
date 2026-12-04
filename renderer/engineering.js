@@ -1,10 +1,12 @@
-// Engineering Utilities tab — hosts installable utilities (Printer, Slicer,
+// Utilities tab (view id 'engineering'; was "Engineering Utilities") — hosts installable utilities (Printer, Slicer,
 // KiCad Importer, and GitHub-installed remote utilities) under one tab with a
 // sub-nav and a Utility Store. Built-in utilities ship with the app; remote
 // utilities render as self-contained HTML in a sandboxed iframe (no app access).
 
 const engineeringUtilities = (() => {
   const STORE_ID = '__store__';
+  const HOME_ID = '__home__';   // Utility Home — where the tab always lands
+  const RECENT_KEY = 'engorg_util_recent'; // device-local [{ id, at }]
   let currentId = null;
   const remotePanes = {}; // id -> pane element for remote utilities
 
@@ -109,6 +111,30 @@ const engineeringUtilities = (() => {
       activate() { thermoLab.mount(document.getElementById('view-thermo-lab')); thermoLab.activate(); },
       deactivate() { thermoLab.deactivate(); },
     },
+    'video-studio': {
+      id: 'video-studio', name: 'Video Studio', icon: '🎬',
+      color: '#F43F5E', tagline: 'Split, trim and cut videos, or pull out the audio.',
+      description: 'Open any video, split it into parts at the playhead or in half, trim the start and end, cut out sections and join the rest, or save just the audio. Lossless fast cuts or frame-exact re-encode, powered by ffmpeg.',
+      paneId: 'eng-util-video-studio',
+      activate() { videoStudio.mount(document.getElementById('view-video-studio')); videoStudio.activate(); },
+      deactivate() { videoStudio.deactivate(); },
+    },
+    'photo-studio': {
+      id: 'photo-studio', name: 'Photo Studio', icon: '🎨',
+      color: '#A855F7', tagline: 'A Photoshop-style image editor with layers and filters.',
+      description: 'Full image editor (miniPaint, open source): layers, selections, brushes, clone tool, crop/resize/rotate, adjustments and effects, text and shapes. Open and save PNG, JPEG, WebP, or a layered project file. Works offline.',
+      paneId: 'eng-util-photo-studio',
+      activate() { photoStudio.mount(document.getElementById('view-photo-studio')); photoStudio.activate(); },
+      deactivate() { photoStudio.deactivate(); },
+    },
+    'clip-finder': {
+      id: 'clip-finder', name: 'Clip Finder', icon: '✂️',
+      color: '#FF4E45', tagline: 'The day’s most clippable YouTube videos, and the moments inside them.',
+      description: 'Ranks new uploads from your watchlist with plain statistics (no AI): views against the channel’s own normal, engagement, “Most replayed” peaks, timestamped comments and chat spikes, with a penalty for mega channels. Watch any moment or download it as an mp4 clip.',
+      paneId: 'eng-util-clip-finder',
+      activate() { clipFinder.mount(document.getElementById('view-clip-finder')); clipFinder.activate(); },
+      deactivate() { clipFinder.deactivate(); },
+    },
     share: {
       id: 'share', name: 'Share', icon: '📤',
       color: '#3B82F6', tagline: 'Links, notes and files between your devices.',
@@ -119,7 +145,46 @@ const engineeringUtilities = (() => {
       deactivate() { shareView.deactivate(); },
     },
   };
-  const BUILTIN_ORDER = ['share', 'printer', 'slicer', 'kicad-importer', 'wifi-checker', 'uart-bridge', 'git-manager', 'engink', 'file-merger', 'handwriter', 'circuit-lab', 'trace-designer', 'thermo-lab'];
+  const BUILTIN_ORDER = ['share', 'printer', 'slicer', 'kicad-importer', 'wifi-checker', 'uart-bridge', 'git-manager', 'engink', 'file-merger', 'handwriter', 'circuit-lab', 'trace-designer', 'thermo-lab', 'video-studio', 'photo-studio', 'clip-finder'];
+
+  // Home groups utilities by what they're for. Remote (store) utilities land in "community".
+  const CATEGORIES = [
+    ['make', 'Make & print'],
+    ['electronics', 'Electronics'],
+    ['science', 'Engineering'],
+    ['media', 'Media & creative'],
+    ['docs', 'Documents & writing'],
+    ['devices', 'Devices & sync'],
+    ['code', 'Code'],
+    ['community', 'From the community'],
+  ];
+  const CAT_OF = {
+    printer: 'make', slicer: 'make',
+    'kicad-importer': 'electronics', 'circuit-lab': 'electronics', 'trace-designer': 'electronics', 'uart-bridge': 'electronics',
+    'thermo-lab': 'science',
+    'video-studio': 'media', 'photo-studio': 'media', 'clip-finder': 'media',
+    'file-merger': 'docs', handwriter: 'docs',
+    share: 'devices', engink: 'devices', 'wifi-checker': 'devices',
+    'git-manager': 'code',
+  };
+
+  function getRecent() {
+    try { const l = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]'); return Array.isArray(l) ? l : []; } catch (_) { return []; }
+  }
+  function pushRecent(id) {
+    try {
+      const l = [{ id, at: Date.now() }, ...getRecent().filter(r => r.id !== id)].slice(0, 8);
+      localStorage.setItem(RECENT_KEY, JSON.stringify(l));
+    } catch (_) {}
+  }
+  function timeAgo(ms) {
+    const s = Math.max(0, (Date.now() - ms) / 1000);
+    if (s < 60) return 'just now';
+    if (s < 3600) return Math.round(s / 60) + ' min ago';
+    if (s < 86400) return Math.round(s / 3600) + 'h ago';
+    const d = Math.round(s / 86400);
+    return d === 1 ? 'yesterday' : d + ' days ago';
+  }
 
   // ---- Settings-backed install state --------------------------------------
   function getInstalled() {
@@ -143,6 +208,15 @@ const engineeringUtilities = (() => {
     if (!dataManager.settings.thermoUtilSeeded) {
       if (!list.includes('thermo-lab')) list = [...list, 'thermo-lab'];
       dataManager.updateSettings({ installedUtilities: list, thermoUtilSeeded: true });
+    }
+    // Video Studio + Photo Studio arrived together; install them once (uninstalling sticks).
+    if (!dataManager.settings.mediaUtilsSeeded) {
+      list = [...list, ...['video-studio', 'photo-studio'].filter(id => !list.includes(id))];
+      dataManager.updateSettings({ installedUtilities: list, mediaUtilsSeeded: true });
+    }
+    if (!dataManager.settings.clipFinderSeeded) {
+      if (!list.includes('clip-finder')) list = [...list, 'clip-finder'];
+      dataManager.updateSettings({ installedUtilities: list, clipFinderSeeded: true });
     }
     return list;
   }
@@ -237,11 +311,16 @@ const engineeringUtilities = (() => {
     const nav = document.getElementById('eng-subnav');
     if (!nav) return;
     const utils = installedUtilityList();
-    nav.innerHTML = `<div class="eng-nav-label">UTILITIES</div>` + utils.map(u => `
-      <button class="eng-nav-item${currentId === u.id ? ' active' : ''}" data-util="${u.id}"${colorStyle(u.color)}>
+    nav.innerHTML = `
+      <button class="eng-nav-item eng-nav-home${currentId === HOME_ID ? ' active' : ''}" data-util="${HOME_ID}">
+        <span class="eng-nav-icon">🏠</span><span class="eng-nav-name">Home</span>
+      </button>
+      <div class="eng-nav-label">INSTALLED</div>
+      <div class="eng-nav-list">` + utils.map(u => `
+      <button class="eng-nav-item${currentId === u.id ? ' active' : ''}" data-util="${u.id}"${colorStyle(u.color)} title="${escapeHtml(u.tagline || u.name)}">
         <span class="eng-nav-icon">${u.icon}</span><span class="eng-nav-name">${escapeHtml(u.name)}</span>
       </button>`).join('') + `
-      <div class="eng-nav-sep"></div>
+      </div>
       <button class="eng-nav-item eng-nav-store${currentId === STORE_ID ? ' active' : ''}" data-util="${STORE_ID}">
         <span class="eng-nav-icon">🛒</span><span class="eng-nav-name">Utility Store</span>
       </button>`;
@@ -263,6 +342,11 @@ const engineeringUtilities = (() => {
     currentId = id;
     renderSubnav();
 
+    if (id === HOME_ID) {
+      showPaneEl(document.getElementById('eng-util-home'));
+      renderHome();
+      return;
+    }
     if (id === STORE_ID) {
       showPaneEl(document.getElementById('eng-util-store'));
       renderStore();
@@ -273,10 +357,128 @@ const engineeringUtilities = (() => {
       ensurePageHead(pane, BUILTIN[id]);
       showPaneEl(pane);
       BUILTIN[id].activate();
+      pushRecent(id);
       return;
     }
     // Remote utility
+    pushRecent(id);
     await showRemote(id);
+  }
+
+  // ---- Utility Home ---------------------------------------------------------
+  // The landing page of the tab: search, "Jump back in" (recently opened) and every
+  // installed utility as a tile grouped by category. Hotbar-promoted utilities are listed
+  // too (they're hidden from the sub-nav, not uninstalled).
+  let homeQuery = '';
+
+  function homeEntries() {
+    const installed = getInstalled();
+    const meta = getRemoteMeta();
+    const builtins = BUILTIN_ORDER.filter(id => installed.includes(id)).map(id => ({ ...BUILTIN[id], cat: CAT_OF[id] || 'community' }));
+    const remotes = installed.filter(id => isRemote(id)).map(id => ({
+      id, remote: true, cat: 'community',
+      name: (meta[id] && meta[id].name) || id, icon: (meta[id] && meta[id].icon) || '🧩',
+      tagline: (meta[id] && meta[id].description) || '', description: (meta[id] && meta[id].description) || '',
+    }));
+    return [...builtins, ...remotes];
+  }
+  const matches = (u, q) => !q || `${u.name} ${u.tagline || ''} ${u.description || ''}`.toLowerCase().includes(q);
+
+  function tileHtml(u, promoted) {
+    return `
+      <button class="uh-tile" data-util="${u.id}"${colorStyle(u.color)}>
+        <span class="uh-tile-glow"></span>
+        <span class="uh-tile-icon">${u.icon || '🧩'}</span>
+        <span class="uh-tile-text">
+          <span class="uh-tile-name">${escapeHtml(u.name)}${promoted ? '<span class="uh-pin" title="Also on your hotbar">📌</span>' : ''}</span>
+          <span class="uh-tile-sub">${escapeHtml(u.tagline || u.description || '')}</span>
+        </span>
+        <span class="uh-tile-go">→</span>
+      </button>`;
+  }
+
+  function renderHome() {
+    const el = document.getElementById('view-utility-home');
+    if (!el) return;
+    if (!el.dataset.built) {
+      el.innerHTML = `
+        <div class="uh">
+          <div class="uh-hero">
+            <div class="uh-hero-text">
+              <h2 class="uh-title">Utilities</h2>
+              <div class="uh-sub" id="uh-sub"></div>
+            </div>
+            <div class="uh-search">
+              <span class="uh-search-icon">🔍</span>
+              <input id="uh-search" class="uh-search-in" placeholder="Find a utility…" spellcheck="false" autocomplete="off">
+            </div>
+          </div>
+          <div id="uh-body" class="uh-body"></div>
+        </div>`;
+      el.dataset.built = '1';
+      const input = el.querySelector('#uh-search');
+      input.addEventListener('input', () => { homeQuery = input.value.trim().toLowerCase(); renderHomeBody(); });
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { const first = el.querySelector('#uh-body .uh-tile'); if (first) select(first.dataset.util); }
+        if (e.key === 'Escape') { input.value = ''; homeQuery = ''; renderHomeBody(); }
+      });
+      el.querySelector('#uh-body').addEventListener('click', (e) => {
+        const t = e.target.closest('[data-util]');
+        if (t) select(t.dataset.util);
+      });
+    }
+    renderHomeBody();
+  }
+
+  function renderHomeBody() {
+    const body = document.getElementById('uh-body');
+    if (!body) return;
+    const all = homeEntries();
+    const promoted = getHotbar();
+    const sub = document.getElementById('uh-sub');
+    if (sub) {
+      const nPromoted = all.filter(u => promoted.includes(u.id)).length;
+      sub.textContent = `${all.length} installed${nPromoted ? ` · ${nPromoted} on your hotbar` : ''}. Pick one to open it.`;
+    }
+    const q = homeQuery;
+    let html = '';
+
+    if (!q) {
+      const byId = new Map(all.map(u => [u.id, u]));
+      const recent = getRecent().filter(r => byId.has(r.id)).slice(0, 4);
+      if (recent.length) {
+        html += `<div class="uh-section"><div class="uh-section-title">Jump back in</div><div class="uh-recent">` +
+          recent.map(r => {
+            const u = byId.get(r.id);
+            return `<button class="uh-recent-card" data-util="${u.id}"${colorStyle(u.color)}>
+              <span class="uh-recent-icon">${u.icon || '🧩'}</span>
+              <span class="uh-recent-text"><span class="uh-recent-name">${escapeHtml(u.name)}</span>
+              <span class="uh-recent-when">Opened ${timeAgo(r.at)}</span></span></button>`;
+          }).join('') + `</div></div>`;
+      }
+    }
+
+    const shown = all.filter(u => matches(u, q));
+    for (const [cat, label] of CATEGORIES) {
+      const items = shown.filter(u => u.cat === cat);
+      if (!items.length) continue;
+      html += `<div class="uh-section"><div class="uh-section-title">${label}<span class="uh-count">${items.length}</span></div>
+        <div class="uh-grid">${items.map(u => tileHtml(u, promoted.includes(u.id))).join('')}</div></div>`;
+    }
+    if (q && !shown.length) {
+      html += `<div class="uh-empty">No installed utility matches “${escapeHtml(q)}”. <button class="uh-link" data-util="${STORE_ID}">Look in the Utility Store</button></div>`;
+    }
+    if (!all.length) {
+      html += `<div class="uh-empty">Nothing installed yet.</div>`;
+    }
+    html += `
+      <button class="uh-store-card" data-util="${STORE_ID}">
+        <span class="uh-store-icon">🛒</span>
+        <span class="uh-tile-text"><span class="uh-tile-name">Utility Store</span>
+        <span class="uh-tile-sub">Install more built-in tools, or community utilities from GitHub.</span></span>
+        <span class="uh-tile-go">→</span>
+      </button>`;
+    body.innerHTML = html;
   }
 
   async function showRemote(id) {
@@ -349,7 +551,7 @@ const engineeringUtilities = (() => {
     return `
       <div class="store-card${installed ? ' is-installed' : ''}"${colorStyle(u.color)}>
         <div class="store-card-head"><span class="store-card-icon">${u.icon || '🧩'}</span>
-          <span class="store-card-name">${escapeHtml(u.name)}</span>${ver}${state}</div>
+          <span class="store-card-titles"><span class="store-card-name">${escapeHtml(u.name)}</span>${ver}</span>${state}</div>
         <div class="store-card-desc">${escapeHtml(u.description || '')}</div>
         <button class="kicad-btn ${installed ? 'kicad-btn-outline' : 'kicad-btn-start'} store-action"
           data-id="${u.id}" data-remote="${remote ? 1 : 0}">${installed ? 'Uninstall' : 'Install'}</button>
@@ -395,13 +597,10 @@ const engineeringUtilities = (() => {
 
   // ---- Public API (called from app.js view router) ------------------------
   return {
+    // Clicking the Utilities tab always lands on Utility Home (callers that want a specific
+    // utility call select(id) right after, e.g. window.openEngineeringUtility).
     activate() {
-      renderSubnav();
-      const installed = installedUtilityList();
-      const target = (currentId && (currentId === STORE_ID || isInstalled(currentId)))
-        ? currentId
-        : (installed[0] ? installed[0].id : STORE_ID);
-      select(target);
+      select(HOME_ID);
     },
     deactivate() {
       if (currentId && BUILTIN[currentId]) BUILTIN[currentId].deactivate();

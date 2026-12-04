@@ -55,7 +55,7 @@ const handwriter = (() => {
   // vInk/vPress (ink texture, pressure) are a property of the pen, so they're not ×Mess either.
   // vOops = cross-outs (false starts struck through), ×Mess, off by default.
   const MESS_DEFAULTS = { lean: 0, gap: 1, vSlant: 1, vSize: 1, vSpace: 1, vBase: 1, vTilt: 1, vDrift: 1, vWob: 1, vLetter: 1, vLetterW: 1, vWave: 1, nodeGap: 1, vInk: 1, vPress: 1, vOops: 0, vShape: 1, vAlt: 0.35, vJoin: 0.6, vTight: 1 };
-  const DEFAULTS = { font: DEFAULT_FONT, size: 30, mess: 0.8, group: 3, pen: 0, ink: INKS[0].c, nib: 'solid', inkV: 2, paper: 'GRID', page: 'white', mode: 'auto', disp: 'center', seed: 1, inkOnly: false, ...MESS_DEFAULTS };
+  const DEFAULTS = { font: DEFAULT_FONT, size: 30, mess: 0.8, group: 3, pen: 0, ink: INKS[0].c, nib: 'solid', inkV: 2, paper: 'GRID', page: 'white', mode: 'auto', disp: 'indent', seed: 1, inkOnly: false, ...MESS_DEFAULTS };
   const xV = (v) => `×${(+v).toFixed(2).replace(/\.?0+$/, '')}`;
   const MESS_VARS = [
     { k: 'lean', label: 'Lean', min: -0.35, max: 0.35, step: 0.01, tip: 'Steady slant of the whole hand: right (forward) or left (backhand)',
@@ -507,6 +507,8 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
    *  the next row; writeWord shortens them where they'd hit it). */
   function runRects(b, x, y, s, out) {
     const { text, fs, o } = b.run, sk = skeletonOf(text, false, o);
+    // nothing traced (a glyph the thinning couldn't follow, or no font): its box is its ink
+    if (!sk.strokes.length && !sk.dots.length) { if (b.w > 0 && (b.h > 0 || ldOf(b) > 0)) out.push([x, x + b.w * s, y - b.h * s, y + ldOf(b) * s]); return; }
     if (!sk.prof) {
       const step = 0.08, bins = new Map();
       for (const st of sk.strokes) for (const p of st.pts) {
@@ -1337,6 +1339,11 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
   }
 
   // ---- LaTeX source cursor helpers -------------------------------------------
+  // Commands / environments this renderer doesn't support. They're never written out as literal
+  // text: each one is collected here and shown in the status bar after the layout.
+  const warnings = new Set();
+  const warn = (msg) => { if (warnings.size < 40) warnings.add(msg); };
+
   function skipWs(p) { while (p.i < p.s.length && /\s/.test(p.s[p.i])) p.i++; }
   function readBraced(p) { // p.s[p.i] === '{'
     let depth = 0; const start = p.i + 1;
@@ -1391,26 +1398,49 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
   }
   /** Split at top level (outside braces and nested environments): mode 'row' on \\, 'cell' on &. */
   function splitTop(s, mode) {
-    const parts = []; let depth = 0, env = 0, start = 0;
+    return mode === 'row' ? splitRows(s).map(r => r.src) : splitCells(s);
+  }
+  /** Rows at top level, each { src, gap } — gap = the em of a `\\[len]` after it (0 if none).
+   *  Empty rows are dropped (a trailing \\ isn't a blank line). */
+  function splitRows(s) {
+    const rows = []; let depth = 0, env = 0, start = 0;
     for (let i = 0; i < s.length; i++) {
       const c = s[i];
       if (c === '\\') {
         // skip the whole \begin{name} / \end{name} so the name's own braces aren't counted as depth
         if (s.startsWith('\\begin{', i)) { env++; i = Math.max(i, s.indexOf('}', i)); continue; }
         if (s.startsWith('\\end{', i)) { env--; i = Math.max(i, s.indexOf('}', i)); continue; }
-        if (s[i + 1] === '\\' && mode === 'row' && !depth && !env) {
-          parts.push(s.slice(start, i)); i += 1;
-          const m = /^\s*\[[^\]]*\]/.exec(s.slice(i + 1)); if (m) i += m[0].length;
-          start = i + 1; continue;
+        if (s[i + 1] === '\\' && !depth && !env) {
+          const row = { src: s.slice(start, i), gap: 0 };
+          i += 2;
+          const m = /^\*?\s*(?:\[([^\]]*)\])?/.exec(s.slice(i));
+          if (m[1] != null) row.gap = lenToEm(m[1]);
+          i += m[0].length;
+          rows.push(row); start = i; i--; continue;
         }
         i++; continue;
       }
       if (c === '{') depth++;
       else if (c === '}') depth--;
-      else if (c === '&' && mode === 'cell' && !depth && !env) { parts.push(s.slice(start, i)); start = i + 1; }
+    }
+    rows.push({ src: s.slice(start), gap: 0 });
+    return rows.filter(r => r.src.trim());
+  }
+  function splitCells(s) {
+    const parts = []; let depth = 0, env = 0, start = 0;
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      if (c === '\\') {
+        if (s.startsWith('\\begin{', i)) { env++; i = Math.max(i, s.indexOf('}', i)); continue; }
+        if (s.startsWith('\\end{', i)) { env--; i = Math.max(i, s.indexOf('}', i)); continue; }
+        i++; continue;
+      }
+      if (c === '{') depth++;
+      else if (c === '}') depth--;
+      else if (c === '&' && !depth && !env) { parts.push(s.slice(start, i)); start = i + 1; }
     }
     parts.push(s.slice(start));
-    return mode === 'row' ? parts.filter(x => x.trim()) : parts;
+    return parts;
   }
 
   const NAMED_COLORS = { red: '#C62828', blue: '#1E40AF', green: '#2E7D32', orange: '#E65100', purple: '#6A1B9A', violet: '#6A1B9A', magenta: '#AD1457', cyan: '#00838F', teal: '#00695C', brown: '#6D4C41', gray: '#616161', grey: '#616161', black: '#1F2329', darkgray: '#424242', lightgray: '#9E9E9E', olive: '#827717', pink: '#D81B60', lime: '#689F38', yellow: '#B8860B', white: '#FFFFFF' };
@@ -1493,11 +1523,43 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
     return c === '<' ? '⟨' : c === '>' ? '⟩' : (c || '.');
   }
 
+  /** A TeX length → em of the current text size. Physical units assume LaTeX's 10 pt body text
+   *  (1 em = 10 pt), so a source written for real LaTeX keeps its proportions at any Size.
+   *  Accepts a factor in front of a length register: `0.5\parindent`, `-\quad`, `2\mathindent`. */
+  const PARINDENT_EM = 1.5;  // article class: \parindent = 15 pt at 10 pt
+  const MATHINDENT_EM = 2.5; // \mathindent = \leftmargini = 2.5 em
+  const UNIT_EM = { em: 1, ex: 0.43, pt: 0.1, bp: 0.1004, pc: 1.2, dd: 0.107, cc: 1.284, mm: 0.2845, cm: 2.845, in: 7.227, sp: 0.1 / 65536, mu: 1 / 18 };
+  const REG_EM = { parindent: PARINDENT_EM, mathindent: MATHINDENT_EM, quad: 1, qquad: 2, enspace: 0.5, arraycolsep: 0.5, tabcolsep: 0.6, parskip: 0, baselineskip: 1.2, normalbaselineskip: 1.2, fboxsep: 0.3, labelsep: 0.5, leftmargin: 2.5, leftmargini: 2.5 };
+  const textWidthEm = () => (PAGE_W - MARGIN_L - MARGIN_R) / ((opts && opts.size) || DEFAULTS.size);
   function lenToEm(v) {
-    const m = /(-?[\d.]+)\s*(em|ex|pt|mm|cm|in|mu)?/.exec(v || '');
-    if (!m) return 1;
-    const n = parseFloat(m[1]);
-    return n * ({ em: 1, ex: 0.45, pt: 0.1, mm: 0.28, cm: 2.8, in: 7.2, mu: 1 / 18 }[m[2] || 'em']);
+    const s = String(v == null ? '' : v).trim().replace(/^\*/, '').replace(/\s+/g, ' ');
+    const m = /^([-+]?)\s*(\d*\.?\d*)\s*(?:(em|ex|pt|bp|pc|dd|cc|mm|cm|in|sp|mu)(?![a-zA-Z])|\\([a-zA-Z]+))?/.exec(s);
+    const num = m && m[2] ? parseFloat(m[2]) : 1, sign = m && m[1] === '-' ? -1 : 1;
+    if (m && m[3]) return sign * num * UNIT_EM[m[3]];
+    if (m && m[4]) {
+      const r = m[4];
+      if (REG_EM[r] != null) return sign * num * REG_EM[r];
+      if (/^(textwidth|linewidth|columnwidth|hsize|displaywidth)$/.test(r)) return sign * num * textWidthEm();
+      if (/^(fill|hfill|stretch)$/.test(r)) { warn('Stretchy space (\\fill) — written as 1 em'); return sign; }
+      warn(`Length \\${r} — written as 1 em`);
+      return sign * num;
+    }
+    if (m && m[2]) return sign * num; // a bare number: TeX would complain; read it as em
+    if (s) warn(`Length “${s}” not understood — left out`);
+    return 0;
+  }
+  /** An optional [arg] only when it comes right away (no space): for commands we don't know,
+   *  so a [ that's really text isn't swallowed — but it's never written out as text either. */
+  const readOptTight = (p) => (p.s[p.i] === '[' ? readOpt(p) : null);
+  /** A TeX dimension that isn't braced: `\hskip 1em`, `\kern-2pt`, `\mkern3mu`. */
+  function readDimen(p) {
+    const m = /^\s*=?\s*([-+]?\s*\d*\.?\d*\s*(?:em|ex|pt|bp|pc|dd|cc|mm|cm|in|sp|mu)|[-+]?\s*\d*\.?\d*\s*\\[a-zA-Z]+)/.exec(p.s.slice(p.i));
+    if (!m) return '';
+    p.i += m[0].length;
+    // glue: drop "plus 1fil minus 2pt"
+    const g = /^\s*(plus|minus)\s*[-+]?\d*\.?\d*\s*(fill?l?|[a-z]{2})(\s*(plus|minus)\s*[-+]?\d*\.?\d*\s*(fill?l?|[a-z]{2}))?/.exec(p.s.slice(p.i));
+    if (g) p.i += g[0].length;
+    return m[1];
   }
 
   function mathCommand(p, atoms) {
@@ -1549,10 +1611,13 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
       case 'textcolor': { const model = readOpt(p); const col = cssColor(readArg(p), model); return { k: 'group', list: parseMath(readArg(p)), color: col }; }
       case 'begin': {
         const env = readArg(p).trim();
-        let spec = '';
-        if (env === 'array' || env === 'alignedat') spec = readArg(p);
+        let spec = '', opt = null;
+        // vertical-position / column options ([t], [b], [r]…) are never content
+        if (/^(aligned|gathered|alignedat|array|subarray|multlined|[pbBvV]?matrix\*|smallmatrix\*)$/.test(env)) opt = readOpt(p);
+        if (env === 'array' || env === 'subarray' || env === 'alignedat') spec = readArg(p);
         const body = readEnvBody(p, env);
-        return matrixAtom(env, body, spec);
+        if (!MATRIX_ENVS.has(env)) warn(`\\begin{${env}} in math — written as a grid`);
+        return matrixAtom(env, body, spec, opt);
       }
       case 'end': readArg(p); return null;
       case 'substack': return matrixAtom('substack', readArg(p), '');
@@ -1566,21 +1631,63 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
         skipWs(p);
         if (p.s[p.i] === '=') { p.i++; return { k: 'ch', t: '≠', cls: 'rel' }; }
         if (/^\\in(?![a-zA-Z])/.test(p.s.slice(p.i))) { p.i += 3; return { k: 'ch', t: '∉', cls: 'rel' }; }
+        warn('\\not (only \\not= and \\not\\in are struck through)');
         return null;
       }
       case 'pmod': return { k: 'group', list: [{ k: 'space', em: 0.6 }, { k: 'ch', t: '(', cls: 'open' }, { k: 'text', t: 'mod ' }, ...parseMath(readArg(p)), { k: 'ch', t: ')', cls: 'close' }] };
       case 'bmod': case 'mod': return { k: 'opname', t: 'mod', cls: 'bin' };
       case 'limits': case 'nolimits': { const last = atoms[atoms.length - 1]; if (last && (last.k === 'op' || last.k === 'opname')) last.limits = n === 'limits'; return null; }
-      case 'label': case 'tag': readArg(p); return null;
+      case 'label': readArg(p); return null;
+      case 'tag': if (p.s[p.i] === '*') p.i++; readArg(p); warn('\\tag — equation tags aren’t written'); return null;
       case 'nonumber': case 'notag': case 'left.': case '\\': case 'displaylimits': case 'mathstrut': case 'strut': return null;
-      case 'hspace': return { k: 'space', em: lenToEm(readArg(p)) };
-      default: return n ? { k: 'ch', t: n, cls: 'ord' } : null; // unknown command: show its name rather than drop it
+      case 'hspace': if (p.s[p.i] === '*') p.i++; return { k: 'space', em: lenToEm(readArg(p)) };
+      case 'hskip': case 'kern': case 'mkern': case 'mskip': return { k: 'space', em: lenToEm(readDimen(p)) };
+      case 'mspace': return { k: 'space', em: lenToEm(readArg(p)) };
+      case 'hfill': case 'hfil': case 'hss': warn(`\\${n} in math — written as 1 em`); return { k: 'space', em: 1 };
+      case 'intertext': case 'shortintertext': return { k: 'text', t: readArg(p) };
+      default:
+        // unknown command: never write its name onto the page; say so in the status bar instead.
+        // An optional [arg] right after it goes too; braced arguments stay as ordinary content.
+        if (n) { warn(`\\${n}`); readOptTight(p); }
+        return null;
     }
   }
 
-  function matrixAtom(env, body, spec) {
-    const rows = splitTop(body.replace(/\\hline/g, ''), 'row').map(r => splitTop(r, 'cell').map(parseMath));
-    return { k: 'matrix', env, rows, spec };
+  // math environments matrixBox lays out on purpose (anything else still gets a plain grid + a warning)
+  const MATRIX_ENVS = new Set(['matrix', 'pmatrix', 'bmatrix', 'Bmatrix', 'vmatrix', 'Vmatrix', 'smallmatrix', 'matrix*', 'pmatrix*', 'bmatrix*', 'Bmatrix*', 'vmatrix*', 'Vmatrix*',
+    'cases', 'dcases', 'rcases', 'cases*', 'array', 'subarray', 'substack', 'aligned', 'alignedat', 'split', 'gathered', 'multlined',
+    'align', 'align*', 'flalign', 'flalign*', 'alignat', 'alignat*', 'gather', 'gather*', 'eqnarray', 'eqnarray*', 'equation', 'equation*', 'multline', 'multline*']);
+  const RULE_RE = /^\s*\\(hline|toprule|midrule|bottomrule)(?![a-zA-Z])/;
+
+  function matrixAtom(env, body, spec, opt) {
+    const rows = [], hl = new Set();
+    for (let r of splitTop(body, 'row')) {
+      r = r.replace(/\\cline\s*\{[^}]*\}/g, () => { warn('\\cline — partial table rules aren’t drawn'); return ''; });
+      while (RULE_RE.test(r)) { hl.add(rows.length); r = r.replace(RULE_RE, ''); }
+      if (!r.trim()) continue;
+      rows.push(splitTop(r, 'cell').map(parseMath));
+    }
+    return { k: 'matrix', env, rows, spec, opt, hl };
+  }
+
+  /** An array/tabular column spec → per-column alignment + where vertical rules go
+   *  (rules: column boundary indices, 0 = before the first column). */
+  function parseColSpec(spec) {
+    let s = String(spec || '');
+    for (let k = 0; k < 8 && /\*\s*\{/.test(s); k++) {
+      s = s.replace(/\*\s*\{(\d+)\}\s*\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}/, (_, n, x) => x.repeat(Math.min(40, +n)));
+    }
+    const aligns = [], rules = new Set(), p = { s, i: 0 };
+    while (p.i < s.length) {
+      const c = s[p.i++];
+      if ('lcr'.includes(c)) aligns.push(c);
+      else if ('pmb'.includes(c)) { aligns.push('l'); readArg(p); }
+      else if (c === 'X') aligns.push('l');
+      else if (c === '|') rules.add(aligns.length);
+      else if ('@!><'.includes(c)) { const a = readArg(p); if (a.trim() && c !== '>' && c !== '<') warn(`Column spec ${c}{…} — ignored`); }
+      else if (/[A-Za-z]/.test(c)) { aligns.push('c'); warn(`Column type “${c}” — centred`); }
+    }
+    return { aligns, rules };
   }
 
   // ---- math layout -------------------------------------------------------------
@@ -1699,79 +1806,176 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
     const cst = { ...st, fs: cfs, disp: alignEnv || env === 'gathered' || env === 'dcases' };
     const B = a.rows.map(row => row.map((cell, j) => mathBox(cell, { ...cst, leadOrd: alignEnv && j % 2 === 1 })));
     const ncol = Math.max(1, ...B.map(r => r.length));
-    let aligns;
-    if (env === 'cases' || env === 'dcases' || env === 'rcases') aligns = ['l', 'l'];
+    let aligns, rules = new Set();
+    if (/^[dr]?cases\*?$/.test(env)) aligns = ['l', 'l'];
     else if (alignEnv) aligns = Array.from({ length: ncol }, (_, j) => (j % 2 ? 'l' : 'r'));
-    else if (env === 'array') aligns = (a.spec.match(/[lcr]/g) || []);
+    else if (env === 'array' || env === 'subarray') ({ aligns, rules } = parseColSpec(a.spec));
+    else if (env === 'gathered' || env === 'multlined') aligns = ['c'];
+    else if (/matrix\*$/.test(env) && a.opt && /^[lcr]/.test(a.opt.trim())) aligns = Array(ncol).fill(a.opt.trim()[0]);
     else aligns = [];
     const colW = Array.from({ length: ncol }, (_, j) => Math.max(0, ...B.map(r => (r[j] ? r[j].w : 0))));
-    const gapAfter = (j) => (alignEnv ? (j % 2 ? 1.5 * fs : 0) : (env.includes('cases') ? 1.0 * fs : small ? 0.5 * fs : 0.9 * fs));
-    const colX = []; let x = 0;
+    const gapAfter = (j) => (alignEnv ? (j % 2 && !/^alignedat/.test(env) ? 1.5 * fs : 0) : (env.includes('cases') ? 1.0 * fs : small ? 0.5 * fs : 0.9 * fs));
+    const padL = rules.has(0) ? 0.3 * fs : 0;
+    const colX = []; let x = padL;
     for (let j = 0; j < ncol; j++) { colX.push(x); x += colW[j] + (j < ncol - 1 ? gapAfter(j) : 0); }
-    const w = x;
-    const rowH = B.map(r => Math.max(0.72 * cfs, ...r.map(b => b.h)));
-    const rowD = B.map(r => Math.max(0.26 * cfs, ...r.map(b => b.d)));
-    const rowGap = (small ? 0.12 : alignEnv ? 0.35 : 0.28) * fs;
-    const H = rowH.reduce((s, v, i) => s + v + rowD[i], 0) + rowGap * Math.max(0, B.length - 1);
-    const top = M.axis * fs + H / 2;
-    const kids = []; let acc = 0;
-    B.forEach((row, i) => {
-      const base = top - acc - rowH[i];
-      row.forEach((b, j) => {
-        const al = aligns[j] || 'c';
-        const dx = colX[j] + (al === 'l' ? 0 : al === 'r' ? colW[j] - b.w : (colW[j] - b.w) / 2);
-        kids.push({ b, dx, dy: base });
-      });
-      acc += rowH[i] + rowD[i] + rowGap;
-    });
-    let box = compose(w, kids);
+    const w = x + (rules.has(ncol) ? 0.3 * fs : 0);
+    // Rows sit a constant baseline-to-baseline pitch apart (one ruled row of the paper at this
+    // size), and a pair of rows only moves further apart when their ink would actually meet: a
+    // \frac row no longer spreads the whole block, and plain rows aren't squeezed between them.
+    const scriptSize = fs < st.base * 0.8;
+    const P = small ? 0 : scriptSize ? 1.2 * cfs : pitchOf(cfs);
+    const rowH = B.map(r => Math.max((small ? 0.72 : 0.6) * cfs, ...r.map(b => b.h)));
+    const rowD = B.map(r => Math.max((small ? 0.26 : 0.15) * cfs, ...r.map(b => b.d)));
+    const ruleGap = (i) => (a.hl && a.hl.has(i) ? 0.25 * fs : 0);
+    const minGap = (small ? 0.12 : 0.12) * fs;
+    const ys = [0]; // each row's baseline, downward from the first one
+    for (let i = 1; i < B.length; i++) ys.push(ys[i - 1] + Math.max(P, rowD[i - 1] + rowH[i] + minGap + ruleGap(i)));
+    const last = B.length - 1;
+    const topPad = ruleGap(0), botPad = a.hl && a.hl.has(B.length) ? 0.25 * fs : 0;
+    const H = topPad + rowH[0] + ys[last] + rowD[last] + botPad;
+    const top = M.axis * fs + H / 2 - topPad - rowH[0]; // first row's baseline, up from the box's
+    const dyRow = (i) => top - ys[i];
+    const kids = [];
+    B.forEach((row, i) => row.forEach((b, j) => {
+      const al = aligns[j] || 'c';
+      const dx = colX[j] + (al === 'l' ? 0 : al === 'r' ? colW[j] - b.w : (colW[j] - b.w) / 2);
+      kids.push({ b, dx, dy: dyRow(i) });
+    }));
+    // table rules: | in the column spec, \hline between rows
+    const vx = [...rules].map(k => (k <= 0 ? padL * 0.4 : k >= ncol ? w - 0.12 * fs : colX[k] - gapAfter(k - 1) / 2));
+    const hy = (a.hl ? [...a.hl] : []).map(i => (i <= 0 ? dyRow(0) + rowH[0] + topPad * 0.6 : i > last ? dyRow(last) - rowD[last] - botPad * 0.6 : (dyRow(i - 1) - rowD[i - 1] + dyRow(i) + rowH[i]) / 2));
+    const yTop = M.axis * fs + H / 2, yBot = M.axis * fs - H / 2;
+    let box = compose(w, kids, vx.length || hy.length ? (c, x0, y0, J) => {
+      for (const vxi of vx) inkStroke(c, [[x0 + vxi, y0 - yTop], [x0 + vxi, y0 - yBot]], J, { width: stemW(fs, J) });
+      for (const hyi of hy) inkStroke(c, [[x0, y0 - hyi], [x0 + w, y0 - hyi]], J, { width: stemW(fs, J) });
+    } : null, vx.length || hy.length ? { h: yTop, d: -yBot } : {});
     const dl = MATRIX_DELIMS[env];
     if (dl) box = hlist([delimBox(dl[0], box.h, box.d, fs), kern(0.08 * fs), box, kern(0.08 * fs), delimBox(dl[1], box.h, box.d, fs)]);
     return box;
   }
 
-  /** Top-level display math → one box per written line; rows with & share aligned columns.
+  // A display that is nothing but one of these is written as its rows — one line of the page per
+  // row, on the paper's pitch — rather than as one tall box (which got its own, uneven spacing).
+  const UNWRAP_ENVS = new Set(['aligned', 'alignedat', 'split', 'gathered', 'array', 'align', 'align*', 'flalign', 'flalign*', 'alignat', 'alignat*',
+    'gather', 'gather*', 'eqnarray', 'eqnarray*', 'equation', 'equation*', 'multline', 'multline*', 'displaymath']);
+  const NUMBERED_ENVS = /^(equation|align|gather|multline|flalign|alignat|eqnarray)$/;
+
+  function unwrapDisplay(s, env, spec) {
+    for (let k = 0; k < 4; k++) {
+      const m = /^\s*\\begin\{([a-zA-Z]+\*?)\}/.exec(s);
+      if (!m || !UNWRAP_ENVS.has(m[1])) break;
+      const e = m[1], p = { s, i: m[0].length };
+      if (/^(aligned|gathered|alignedat|array)$/.test(e)) readOpt(p); // [t]/[b]: a block on its own lines
+      const arg = e === 'array' || /^alignat/.test(e) || e === 'alignedat' ? readArg(p) : '';
+      const body = readEnvBody(p, e);
+      if (s.slice(p.i).trim()) break; // more math follows it: keep it one box inside that row
+      // a ruled table stays one drawn box (matrixBox draws its | and \hline)
+      if (e === 'array' && (/\|/.test(arg) || /\\(hline|toprule|midrule|bottomrule|cline)(?![a-zA-Z])/.test(body))) break;
+      s = body; env = e; if (e === 'array') spec = arg;
+    }
+    return { s, env, spec };
+  }
+
+  /** How a display's rows and columns line up, by environment (amsmath's rules):
+   *  align/aligned/split/flalign — columns alternate right|left about each &, pairs ~1.5 em apart;
+   *  alignat/alignedat — the same with no space between pairs; eqnarray — r c l;
+   *  array — its column spec; gathered — rows centred on each other as one block;
+   *  gather/equation/\[…\] — every row on its own; multline — first left, last right. */
+  function kindOf(env, hasAmp) {
+    const e = (env || '').replace(/\*$/, '');
+    if (/^(align|aligned|split)$/.test(e)) return 'align';
+    if (/^(alignat|alignedat)$/.test(e)) return 'alignat';
+    if (e === 'flalign') return 'flalign';
+    if (e === 'eqnarray') return 'eqnarray';
+    if (e === 'array') return 'array';
+    if (e === 'gathered') return 'gathered';
+    if (e === 'multline') return 'multline';
+    return hasAmp ? 'align' : 'rows'; // gather / equation / \[ \] (an & there is read as align)
+  }
+
+  /** Top-level display math → one line per written row: [{ b, al, flush, free, gap }].
+   *  Block kinds (align, array, …) compose every line to the block's width with the columns at the
+   *  same x, so the block moves as one piece and its rows always share their & columns.
    *  A row too long for the page is never shrunk with the rest of its block: it carries on onto
    *  the next line the way a hand would, breaking before a top-level +, −, = or \qquad gap, with
    *  the continuation indented under the right-hand side. Only a piece with nowhere to break is
    *  scaled down, and only that piece. */
-  function displayBoxes(src, fs, avail = PAGE_W - MARGIN_L - MARGIN_R) {
-    const s = src.replace(/\\(label|tag)\*?\s*\{[^}]*\}/g, '').replace(/\\(nonumber|notag)(?![a-zA-Z])/g, '');
+  function displayLines(src, fs, avail = PAGE_W - MARGIN_L - MARGIN_R, env0 = null, full = avail) {
+    if (env0 && NUMBERED_ENVS.test(env0)) warn('Equation numbers aren’t written (the * form hides this note)');
+    let s0 = src.replace(/\\label\s*\{[^}]*\}/g, '').replace(/\\(nonumber|notag)(?![a-zA-Z])/g, '');
+    s0 = s0.replace(/\\tag\*?\s*\{[^}]*\}/g, () => { warn('\\tag — equation tags aren’t written'); return ''; });
+    const { s, env, spec } = unwrapDisplay(s0, env0, '');
     const st = { fs, base: fs, disp: true };
-    // trailing empty cells (flalign's `… &&`) would otherwise become the "last cell" the
-    // overflow breaker splits — an empty one yields no pieces and the whole row vanished
-    const rows = splitTop(s, 'row').map(r => {
-      const cells = splitTop(r, 'cell');
-      while (cells.length > 1 && !cells[cells.length - 1].trim()) cells.pop();
-      return cells.map(c => parseMath(c));
+    const rows = splitRows(s).flatMap(r => {
+      const out = [];
+      let src = r.src;
+      // \intertext{…} is a line of text flush at the margin; the row's own cells may follow it
+      const it = /^\s*\\(?:short)?intertext\s*\{/.exec(src);
+      if (it) { const p = { s: src, i: it[0].length - 1 }; out.push({ free: readBraced(p), gap: 0 }); src = src.slice(p.i); }
+      if (src.trim()) {
+        // trailing empty cells (flalign's `… &&`) would otherwise become the "last cell" the
+        // overflow breaker splits — an empty one yields no pieces and the whole row vanished
+        const cells = splitCells(src);
+        while (cells.length > 1 && !cells[cells.length - 1].trim()) cells.pop();
+        out.push({ cells: cells.map(c => parseMath(c)), gap: 0 });
+      }
+      if (out.length) out[out.length - 1].gap = r.gap;
+      return out;
     });
-    const aligned = rows.some(r => r.length > 1);
-    const B = rows.map(r => r.map((atoms, j) => mathBox(atoms, { ...st, leadOrd: aligned && j % 2 === 1 })));
-    // column grid for aligned rows (only the right-aligned left columns set where the next one starts)
-    const ncol = Math.max(1, ...B.map(r => r.length));
-    const colW = Array.from({ length: ncol }, (_, j) => Math.max(0, ...B.map(r => (r[j] ? r[j].w : 0))));
+    const grid = rows.filter(r => r.cells);
+    const kind = kindOf(env, grid.some(r => r.cells.length > 1));
+    if (kind === 'flalign') avail = full; // flalign runs margin to margin, ignoring the display indent
+    const pairs = kind === 'align' || kind === 'alignat' || kind === 'flalign';
+    const colSpec = kind === 'array' ? parseColSpec(spec) : null;
+    const alignOf = (j) => (pairs ? (j % 2 ? 'l' : 'r') : kind === 'eqnarray' ? ['r', 'c', 'l'][j] || 'l'
+      : kind === 'array' ? colSpec.aligns[j] || 'c' : kind === 'gathered' ? 'c' : 'l');
+    for (const r of grid) r.B = r.cells.map((a, j) => mathBox(a, { ...st, leadOrd: pairs && j % 2 === 1 }));
+    const ncol = Math.max(1, ...grid.map(r => r.B.length));
+    const colW = Array.from({ length: ncol }, (_, j) => Math.max(0, ...grid.map(r => (r.B[j] ? r.B[j].w : 0))));
+    const gapAfter = (j) => (kind === 'align' || kind === 'flalign' ? (j % 2 ? 1.5 * fs : 0) : kind === 'eqnarray' ? 0.3 * fs : kind === 'array' ? 0.9 * fs : 0);
     const colX = []; let x = 0;
-    for (let j = 0; j < ncol; j++) { colX.push(x); x += colW[j] + (j < ncol - 1 && j % 2 ? 1.5 * fs : 0); }
+    for (let j = 0; j < ncol; j++) { colX.push(x); x += colW[j] + (j < ncol - 1 ? gapAfter(j) : 0); }
+    // flalign spreads its column pairs over the whole line: first pair flush left, last flush right
+    const npairs = Math.ceil(ncol / 2);
+    if (kind === 'flalign' && npairs > 1 && x < avail) { const add = (avail - x) / (npairs - 1); for (let j = 0; j < ncol; j++) colX[j] += Math.floor(j / 2) * add; }
+    const block = kind !== 'rows' && kind !== 'multline';
     const contIndent = 1.2 * fs;
-    const lines = [];                                // [{ kids, extent }]
-    rows.forEach((r, i) => {
-      const boxes = B[i], last = boxes.length - 1;
-      const xs = boxes.map((b, j) => (aligned ? colX[j] + (j % 2 ? 0 : colW[j] - b.w) : 0));
+    const lines = [];                                // [{ kids, extent, free, gap, row }]
+    for (const [ri, r] of rows.entries()) {
+      if (r.free != null) { const b = textBox(r.free, fs, { jit: 0.7 }); lines.push({ kids: [{ b, dx: 0, dy: 0 }], extent: b.w, free: true, gap: r.gap }); continue; }
+      const boxes = r.B, last = boxes.length - 1;
+      const xs = boxes.map((b, j) => {
+        if (!block) return 0;
+        const al = alignOf(j);
+        return colX[j] + (al === 'l' ? 0 : al === 'r' ? colW[j] - b.w : (colW[j] - b.w) / 2);
+      });
       const kids = boxes.map((b, j) => ({ b, dx: xs[j], dy: 0 }));
-      if (xs[last] + boxes[last].w <= avail) { lines.push({ kids, extent: xs[last] + boxes[last].w }); return; }
+      if (xs[last] + boxes[last].w <= avail) { lines.push({ kids, extent: xs[last] + boxes[last].w, gap: r.gap }); continue; }
       // too long: break the last cell into pieces that fit, continuing on new lines
       const startX = xs[last];
-      const pieces = breakAtoms(r[last], st, aligned && last % 2 === 1, avail - startX, avail - startX - contIndent);
+      const pieces = breakAtoms(r.cells[last], st, pairs && last % 2 === 1, avail - startX, avail - startX - contIndent);
       pieces.forEach((p, k) => {
         const room = avail - startX - (k ? contIndent : 0);
         const b = p.w > room ? scaleBox(p, Math.max(0.45, room / p.w)) : p;
         const at = startX + (k ? contIndent : 0);
-        lines.push({ kids: k ? [{ b, dx: at, dy: 0 }] : [...kids.slice(0, last), { b, dx: at, dy: 0 }], extent: at + b.w });
+        lines.push({ kids: k ? [{ b, dx: at, dy: 0 }] : [...kids.slice(0, last), { b, dx: at, dy: 0 }], extent: at + b.w, gap: k === pieces.length - 1 ? r.gap : 0, row: ri });
       });
+    }
+    // every line of a block gets the same width, so centring (or not) moves the block as one piece
+    const grids = lines.filter(l => !l.free);
+    const blockW = grids.length ? Math.min(avail, Math.max(...grids.map(l => l.extent))) : 0;
+    const n = grids.length;
+    let gi = 0;
+    // the pieces of one broken row stay one piece too, so its continuation keeps its indent
+    const rowW = new Map();
+    for (const l of lines) if (l.row != null) rowW.set(l.row, Math.max(rowW.get(l.row) || 0, l.extent));
+    return lines.map(l => {
+      const b = block && !l.free ? compose(blockW, l.kids) : compose(l.row != null ? Math.min(avail, rowW.get(l.row)) : l.extent, l.kids);
+      let al = null;
+      if (kind === 'multline' && !l.free && n > 1) { al = gi === 0 ? 'left' : gi === n - 1 ? 'right' : 'center'; }
+      if (!l.free) gi++;
+      return { b, al, free: !!l.free, flush: kind === 'flalign', gap: (l.gap || 0) * fs };
     });
-    // every line of an aligned block gets the same width so centring keeps the = signs lined up
-    const blockW = Math.min(avail, Math.max(...lines.map(l => l.extent)));
-    return lines.map(l => (aligned ? compose(blockW, l.kids) : compose(l.extent, l.kids)));
   }
 
   /** Split a top-level atom list into lines no wider than firstW (then contW), breaking only
@@ -1809,7 +2013,8 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
   const MATH_ENVS = new Set(['equation', 'equation*', 'align', 'align*', 'aligned', 'gather', 'gather*', 'multline', 'multline*', 'eqnarray', 'eqnarray*', 'displaymath', 'flalign', 'flalign*', 'alignat', 'alignat*', 'math']);
   const LIST_ENVS = new Set(['itemize', 'enumerate', 'description']);
   const SKIP_ENVS = new Set(['tikzpicture', 'comment', 'filecontents', 'verbatim*']);
-  const BREAK_ENVS = new Set(['center', 'flushleft', 'flushright', 'quote', 'quotation', 'tabular', 'tabular*', 'figure', 'figure*', 'table', 'table*', 'minipage', 'verse', 'theorem', 'proof', 'lemma', 'definition', 'example']);
+  const TEXT_ALIGN_ENVS = { center: 'center', flushleft: 'left', flushright: 'right' };
+  const BREAK_ENVS = new Set(['quote', 'quotation', 'tabular', 'tabular*', 'figure', 'figure*', 'table', 'table*', 'minipage', 'verse', 'theorem', 'proof', 'lemma', 'definition', 'example']);
   const SIZES = { tiny: 0.6, scriptsize: 0.7, footnotesize: 0.8, small: 0.9, normalsize: 1, large: 1.2, Large: 1.44, LARGE: 1.7, huge: 2, Huge: 2.4 };
   const IGNORE = new Set(['noindent', 'indent', 'centering', 'raggedright', 'raggedleft', 'hline', 'toprule', 'midrule', 'bottomrule', 'cline', 'protect', 'relax', 'tableofcontents', 'listoffigures', 'listoftables', 'appendix', 'frontmatter', 'mainmatter', 'backmatter', 'bibliographystyle', 'onecolumn', 'twocolumn', 'nobreak', 'allowbreak', 'hfil', 'vfill', 'null', 'leavevmode', 'selectfont']);
   const TEXT_SYMS = { textdegree: '°', textpm: '±', texttimes: '×', textdiv: '÷', textbackslash: '\\', textasciitilde: '~', textasciicircum: '^', textbar: '|', textless: '<', textgreater: '>', textendash: '-', textemdash: '-', textquoteleft: "'", textquoteright: "'", textquotedblleft: '"', textquotedblright: '"', ldots: '...', dots: '...', textellipsis: '...', S: '§', P: '¶', copyright: '©', LaTeX: 'LaTeX', TeX: 'TeX', LaTeXe: 'LaTeX2e', ss: 'ß', ae: 'æ', o: 'ø', textregistered: '®', texttrademark: '™' };
@@ -1889,16 +2094,35 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
   function parseDoc(raw, mode) {
     let src = stripComments(raw.replace(/\r\n?/g, '\n'));
     src = expandMacros(src);
-    if ((mode === 'auto' ? detectMode(src) : mode) === 'math') {
-      return src.split(/\n\s*\n/).filter(b => b.trim()).map(b => ({ t: 'disp', src: b }));
-    }
+    if ((mode === 'auto' ? detectMode(src) : mode) === 'math') return mathModeFlow(src);
     const meta = {};
     src = extractMeta(src, meta);
-    const b = src.indexOf('\\begin{document}');
-    if (b >= 0) { src = src.slice(b + 16); const e = src.indexOf('\\end{document}'); if (e >= 0) src = src.slice(0, e); }
-    else src = src.replace(/^\s*\\(documentclass|usepackage|geometry|pagestyle|setlength|graphicspath)\b.*$/gm, '');
     const out = [];
+    const b = src.indexOf('\\begin{document}');
+    const pre = b >= 0 ? src.slice(0, b) : src;
+    // [fleqn] on the class or amsmath: every display flush left at \mathindent
+    if (/\\(documentclass|usepackage)\s*\[[^\]]*\bfleqn\b[^\]]*\]/.test(pre)) out.push({ t: 'fleqn+', em: null });
+    const mi = /\\setlength\s*\{?\s*\\mathindent\s*\}?\s*\{([^}]*)\}/.exec(pre);
+    if (mi && b >= 0) out.push({ t: 'mathindent', em: lenToEm(mi[1]) });
+    if (b >= 0) { src = src.slice(b + 16); const e = src.indexOf('\\end{document}'); if (e >= 0) src = src.slice(0, e); }
+    else src = src.replace(/^\s*\\(documentclass|usepackage|geometry|pagestyle|graphicspath)\b.*$/gm, '');
     scanText({ s: src, i: 0 }, { size: 1 }, out, meta);
+    return out;
+  }
+
+  /** Equations mode: every blank-line-separated block is one display; fleqn wrappers still work. */
+  function mathModeFlow(src) {
+    const out = [], re = /\\(begin|end)\s*\{fleqn\}/g;
+    const blocks = (t) => t.split(/\n\s*\n/).filter(x => x.trim()).forEach(x => out.push({ t: 'disp', src: x }));
+    let last = 0, m;
+    while ((m = re.exec(src))) {
+      blocks(src.slice(last, m.index));
+      const p = { s: src, i: m.index + m[0].length };
+      if (m[1] === 'begin') { const o = readOpt(p); out.push({ t: 'fleqn+', em: o != null ? lenToEm(o) : 0 }); }
+      else out.push({ t: 'fleqn-' });
+      last = p.i; re.lastIndex = p.i;
+    }
+    blocks(src.slice(last));
     return out;
   }
 
@@ -1931,7 +2155,11 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
         if (nx && !/[a-zA-Z]/.test(nx)) {
           p.i += 2;
           if ('%$&#_{}'.includes(nx)) word += nx;
-          else if (' ,;:\n\t'.includes(nx)) push({ t: 'sp' });
+          else if (' \n\t'.includes(nx)) push({ t: 'sp' });
+          else if (',;:>'.includes(nx)) push({ t: 'hsp', em: SPACES[nx] });
+          else if (nx === '!') { /* negative thin space: nothing to take back between words */ }
+          else if (nx === '/' || nx === '@' || nx === '-') { /* italic correction, spacefactor, hyphenation hint */ }
+          else warn(`\\${nx}`);
           continue;
         }
         const m = /^\\([a-zA-Z]+)(\*?)/.exec(s.slice(p.i));
@@ -1961,23 +2189,33 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
     switch (name) {
       case 'begin': {
         const env = readArg(p).trim();
-        if (MATH_ENVS.has(env)) { if (/^alignat/.test(env)) readArg(p); push({ t: 'disp', src: readEnvBody(p, env) }); return; }
-        if (LIST_ENVS.has(env)) { push({ t: 'list+', kind: env }); return; }
-        if (SKIP_ENVS.has(env)) { readEnvBody(p, env); return; }
-        if (env === 'verbatim' || env === 'lstlisting') { const body = readEnvBody(p, env); push({ t: 'par' }); body.split('\n').forEach(line => { line.split(/\s+/).filter(Boolean).forEach(w => { out.push({ t: 'word', text: w, sty: { ...sty } }); out.push({ t: 'sp' }); }); out.push({ t: 'br' }); }); return; }
+        if (env === 'math') { push({ t: 'math', src: readEnvBody(p, env), sty: { ...sty } }); return; } // inline, like $…$
+        if (MATH_ENVS.has(env)) { if (/^alignat/.test(env)) readArg(p); push({ t: 'disp', src: readEnvBody(p, env), env }); return; }
+        if (env === 'fleqn') { const o = readOpt(p); push({ t: 'fleqn+', em: o != null ? lenToEm(o) : 0 }); return; }
+        if (LIST_ENVS.has(env)) { if (readOpt(p) != null) warn(`\\begin{${env}}[…] — list options ignored`); push({ t: 'list+', kind: env }); return; }
+        if (SKIP_ENVS.has(env)) { readEnvBody(p, env); warn(`\\begin{${env}} — left out`); return; }
+        if (env === 'verbatim' || env === 'lstlisting') { if (env === 'lstlisting') readOpt(p); const body = readEnvBody(p, env); push({ t: 'par' }); body.split('\n').forEach(line => { line.split(/\s+/).filter(Boolean).forEach(w => { out.push({ t: 'word', text: w, sty: { ...sty } }); out.push({ t: 'sp' }); }); out.push({ t: 'br' }); }); return; }
         if (env === 'abstract') { push({ t: 'head', level: 3, toks: [{ t: 'word', text: 'Abstract', sty: { ...sty } }] }); return; }
-        if (env === 'tabular' || env === 'tabular*' || env === 'array') { if (env === 'tabular*') readArg(p); readOpt(p); readArg(p); }
+        if (env === 'tabular' || env === 'tabular*' || env === 'array') { if (env === 'tabular*') readArg(p); readOpt(p); readArg(p); warn(`\\begin{${env}} outside math — cells written as running text`); }
         if (env === 'minipage') { readOpt(p); readArg(p); }
         if (/^(figure|table)/.test(env)) readOpt(p);
-        if (BREAK_ENVS.has(env)) push({ t: 'par' });
+        if (!BREAK_ENVS.has(env) && !TEXT_ALIGN_ENVS[env]) { readOptTight(p); warn(`\\begin{${env}} — its contents are written as plain text`); return; }
+        push({ t: 'par' });
+        push({ t: 'align+', v: TEXT_ALIGN_ENVS[env] || null });
         return;
       }
       case 'end': {
         const env = readArg(p).trim();
-        if (LIST_ENVS.has(env)) push({ t: 'list-' });
-        else if (BREAK_ENVS.has(env) || env === 'abstract') push({ t: 'par' });
+        if (env === 'fleqn') push({ t: 'fleqn-' });
+        else if (LIST_ENVS.has(env)) push({ t: 'list-' });
+        else if (BREAK_ENVS.has(env) || TEXT_ALIGN_ENVS[env]) { push({ t: 'par' }); push({ t: 'align-' }); }
+        else if (env === 'abstract') push({ t: 'par' });
         return;
       }
+      case 'centering': push({ t: 'align=', v: 'center' }); return;
+      case 'raggedleft': push({ t: 'align=', v: 'right' }); return;
+      case 'raggedright': push({ t: 'align=', v: 'left' }); return;
+      case 'indent': push({ t: 'hsp', em: PARINDENT_EM }); return;
       case 'chapter': case 'section': case 'subsection': case 'subsubsection': case 'paragraph': {
         readOpt(p);
         const toks = []; scanText({ s: readArg(p), i: 0 }, { ...sty }, toks, meta);
@@ -1999,17 +2237,28 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
       case 'par': push({ t: 'par' }); return;
       case 'newline': case 'linebreak': case 'break': push({ t: 'br' }); return;
       case 'newpage': case 'clearpage': case 'pagebreak': case 'cleardoublepage': push({ t: 'page' }); return;
-      case 'vspace': readArg(p); push({ t: 'vgap', rows: 1 }); return;
+      case 'vspace': { if (p.s[p.i] === '*') p.i++; const em = lenToEm(readArg(p)); push({ t: 'vgap', em }); return; }
       case 'bigskip': push({ t: 'vgap', rows: 1 }); return;
       case 'medskip': case 'smallskip': push({ t: 'vgap', rows: 0.5 }); return;
-      case 'hspace': readArg(p); push({ t: 'sp' }); return;
-      case 'quad': case 'qquad': case 'hfill': case 'enspace': case 'and': push({ t: 'sp' }); return;
+      // horizontal space is real space of that width (not a word gap), at the start of a line too
+      case 'hspace': { const keep = p.s[p.i] === '*'; if (keep) p.i++; push({ t: 'hsp', em: lenToEm(readArg(p)), keep }); return; }
+      case 'hskip': case 'kern': push({ t: 'hsp', em: lenToEm(readDimen(p)) }); return;
+      case 'quad': case 'qquad': case 'enspace': case 'enskip': case 'thinspace': case 'medspace': case 'thickspace':
+        push({ t: 'hsp', em: { quad: 1, qquad: 2, enspace: 0.5, enskip: 0.5, thinspace: 1 / 6, medspace: 2 / 9, thickspace: 5 / 18 }[name] }); return;
+      case 'hfill': case 'hfil': case 'dotfill': case 'hrulefill': warn(`\\${name} — written as a 2 em space`); push({ t: 'hsp', em: 2 }); return;
+      case 'and': push({ t: 'sp' }); return;
       case 'maketitle': if (meta.title || meta.author) push({ t: 'title', title: meta.title, author: meta.author, date: meta.date }); return;
       case 'today': addChars(today()); return;
       case 'label': case 'index': case 'pagestyle': case 'thispagestyle': case 'vphantom': case 'bibliography': case 'input': case 'include':
         readArg(p); return;
-      case 'setlength': case 'setcounter': case 'addtocounter': readArg(p); readArg(p); return;
-      case 'includegraphics': readOpt(p); readArg(p); return;
+      case 'setlength': case 'addtolength': {
+        const reg = readArg(p).replace(/[\\\s]/g, ''), v = readArg(p);
+        if (reg === 'mathindent' && name === 'setlength') push({ t: 'mathindent', em: lenToEm(v) });
+        else if (!/^(parindent|parskip)$/.test(reg)) warn(`\\${name}{\\${reg}} — ignored`); // paragraphs here are never indented
+        return;
+      }
+      case 'setcounter': case 'addtocounter': readArg(p); readArg(p); return;
+      case 'includegraphics': readOpt(p); readArg(p); warn('\\includegraphics — images are left out'); return;
       case 'ref': case 'eqref': case 'pageref': readArg(p); addChars('?'); return;
       case 'cite': readOpt(p); readArg(p); addChars('[?]'); return;
       case 'footnote': return sub('(' + readArg(p) + ')', {});
@@ -2021,7 +2270,10 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
         if (IGNORE.has(name)) return;
         if (GREEK[name]) { addChars(GREEK[name]); return; }
         if (SYMS[name]) { addChars(SYMS[name][0]); return; }
-        // unknown command: keep whatever text its braced arguments carry
+        // unknown command: say so (never write its name or [options] onto the page) and keep
+        // whatever text its braced arguments carry
+        warn(`\\${name}`);
+        readOptTight(p);
         while (p.s[p.i] === '{') sub(readBraced(p), {});
       }
     }
@@ -2066,7 +2318,10 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
     let { prevBase, prevD, prevBot, pendGap, atTop } = S;
     if (prevBase == null) prevBase = MARGIN_T - pitch;
     else if (!atTop) pendGap = Math.max(pendGap, pitch * 0.5); // a new section starts a new paragraph
-    let line = [], lineX = 0, nContent = 0, pendSpace = false, indent = 0, align = 'left', deco = null;
+    let line = [], lineX = 0, nContent = 0, pendSpace = false, indent = 0, align = 'left', deco = null, afterWrap = false;
+    const alignStack = [];      // text alignment saved at each \begin of center/flushright/figure…
+    const fleqnStack = [];      // indent (em, or null = \mathindent) of each open fleqn
+    let mathIndentEm = null;    // \setlength{\mathindent}: an indent for Left-mode displays (none by default)
     const lists = [];
     const occ = new Map();
     const keyOf = (s) => { const n = (occ.get(s) || 0) + 1; occ.set(s, n); return si + '|' + s + '#' + n; };
@@ -2087,8 +2342,12 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
 
     function newPage() { if (out.length < 300) out.push([]); prevBase = MARGIN_T - pitch; prevD = 0; prevBot = null; atTop = true; }
 
-    function placeLine(items, w, h, d, al, x0, dec, eq = false) {
-      const xL = al === 'center' ? MARGIN_L + (maxW - w) / 2 : MARGIN_L + x0;
+    const leftOf = (al, w, x0) => (al === 'center' ? MARGIN_L + x0 / 2 + (maxW - w) / 2 : al === 'right' ? MARGIN_L + maxW - w : MARGIN_L + x0);
+
+    /** `fixedDrift`: the sideways wander for this line, given by the caller when several lines
+     *  must move together (the rows of one display block share it, so their columns stay lined up). */
+    function placeLine(items, w, h, d, al, x0, dec, eq = false, fixedDrift = null) {
+      const xL = leftOf(al, w, x0);
       // this line's ink skyline, relative to its baseline
       const rects = [];
       for (const it of items) inkRects(it.box, xL + it.dx, 0, 1, rects);
@@ -2116,7 +2375,7 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
         // sit on the ruled line; tall letters may overlap the line above a little, like real handwriting
         if (snap) base = Math.ceil((base - 0.22 * GRID) / GRID) * GRID;
       }
-      if (base + d > PAGE_H - MARGIN_B && !atTop) { newPage(); placeLine(items, w, h, d, al, x0, dec, eq); return; }
+      if (base + d > PAGE_H - MARGIN_B && !atTop) { newPage(); placeLine(items, w, h, d, al, x0, dec, eq, fixedDrift); return; }
       const above = prevBot && !atTop ? prevBot : null; // the line above's ink, column by column
       pendGap = 0; atTop = false;
       // Messiness, the way a hand drifts. The baseline is a smooth curve — a slight climb or sag
@@ -2135,8 +2394,9 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
       // a display equation is one wide item: tilting it would swing its far end into the next row
       // and drifting it would break the = alignment of an align block, so it only shifts slightly
       // (its symbols still tilt and bob individually in drawRun)
-      const drift = eq ? (lr() - 0.5) * 3 * mess : mess * (4 * hMargin(lineNo) + 3 * (lr() - 0.5));
-      const ox = (al === 'center' ? MARGIN_L + (maxW - w) / 2 : MARGIN_L + x0) + drift;
+      const ownDrift = eq ? (lr() - 0.5) * 3 * mess : mess * (4 * hMargin(lineNo) + 3 * (lr() - 0.5));
+      const drift = fixedDrift != null ? fixedDrift : ownDrift;
+      const ox = leftOf(al, w, x0) + drift;
       const G = Math.max(1, Math.round(so.group) || 3), gap = G * WORD * 0.85;
       const slope = mess * (snap ? 0.002 * climb + 0.003 * hLine(lineNo) : 0.007 * climb + 0.012 * hLine(lineNo));
       const wave = nodeNoise(lr, w + gap, gap), amp = (snap ? 0.06 : 0.14) * fs * mess;
@@ -2184,7 +2444,8 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
     }
 
     function flush() {
-      if (!line.length) return;
+      if (!line.length) { lineX = 0; pendSpace = false; return; } // a line of only \hspace leaves nothing behind
+      afterWrap = false;
       let h = 0, d = 0;
       for (const it of line) { h = Math.max(h, it.box.h); d = Math.max(d, ldOf(it.box)); }
       if (deco) d = Math.max(d, 0.5 * fs);
@@ -2207,7 +2468,7 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
       if (nContent && lineX + sp + box.w > avail) {
         // near the margin a hand squeezes the last word in rather than start a new line
         const cram = so.mess > 0.15 && lineX + sp * 0.6 + box.w <= avail && hash01('cram|' + key, so.seed) < 0.75;
-        if (cram) sp *= 0.6; else { flush(); sp = 0; }
+        if (cram) sp *= 0.6; else { flush(); sp = 0; afterWrap = true; }
       }
       // the hand's slant drift at this point of the writing (added to the word's own in drawRun)
       line.push({ box, key, dx: lineX + sp, sl: so.mess * so.vSlant * 0.07 * hSlant(tNow()),
@@ -2219,6 +2480,15 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
     function addToken(tok, scale = 1, extra = {}) {
       if (tok.t === 'sp') { pendSpace = true; return; }
       const sz = fs * ((tok.sty && tok.sty.size) || 1) * scale;
+      if (tok.t === 'hsp') {
+        // TeX drops glue where it breaks a line, so space right after an automatic wrap goes
+        // (\hspace* keeps it); anywhere else — the start of a paragraph or after \\ — it counts
+        if (!line.length && afterWrap && !tok.keep) return;
+        const sp = pendSpace && nContent ? M.space * sz * so.gap : 0;
+        pendSpace = false;
+        lineX = Math.max(0, lineX + sp + tok.em * fs * scale);
+        return;
+      }
       if (tok.t === 'word') {
         const st = tok.sty, key = keyOf(tok.text);
         // Size variation happens here, not in drawRun, so a bigger word also takes more room and
@@ -2268,18 +2538,42 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
 
     for (const tok of flow) {
       switch (tok.t) {
-        case 'word': case 'math': case 'sp': addToken(tok); break;
+        case 'word': case 'math': case 'sp': case 'hsp': addToken(tok); if (tok.t !== 'sp' && tok.t !== 'hsp') afterWrap = false; break;
         case 'br': if (!line.length) pendGap += pitch; flush(); break;
         case 'par': flush(); if (!atTop) pendGap = Math.max(pendGap, pitch * 0.5); break;
         case 'page': flush(); if (out[out.length - 1].length) newPage(); break;
-        case 'vgap': flush(); if (!atTop) pendGap += tok.rows * pitch; break;
+        case 'vgap': flush(); if (!atTop) pendGap += tok.em != null ? Math.max(0, tok.em * fs) : tok.rows * pitch; break;
+        case 'align+': flush(); alignStack.push(align); if (tok.v) align = tok.v; break;
+        case 'align-': flush(); if (alignStack.length) align = alignStack.pop(); break;
+        case 'align=': flush(); align = tok.v; break;
+        case 'fleqn+': fleqnStack.push(tok.em); break;
+        case 'fleqn-': fleqnStack.pop(); break;
+        case 'mathindent': mathIndentEm = tok.em; break;
         case 'disp': {
           flush();
-          const ind = so.disp === 'indent' ? 64 : 0;
-          const avail = maxW - indent - ind;
-          for (let b of displayBoxes(tok.src, fs, avail)) {
-            if (b.w > avail) b = scaleBox(b, avail / b.w);
-            placeLine([{ box: b, key: keyOf('$$' + tok.src), dx: 0 }], b.w, b.h, b.d, so.disp === 'center' ? 'center' : 'left', indent + ind, null, true);
+          // Where the block starts: fleqn (nccmath env, or the [fleqn] class/amsmath option) =
+          // flush left at its indent; the toolbar's Left (value 'indent', kept for saved settings)
+          // = flush at the insertion point, the text's left edge — no extra indent unless the
+          // source sets \mathindent (the user: "the whole thing's indented" with a 64 px default);
+          // Centered = the block centred as one piece. Lines of one block always share their
+          // left edge and their sideways wander, so & columns stay lined up.
+          const fl = fleqnStack.length ? fleqnStack[fleqnStack.length - 1] : undefined;
+          const mi = mathIndentEm != null ? mathIndentEm * fs : 0;
+          const ind = fl !== undefined ? (fl == null ? (mathIndentEm != null ? mathIndentEm : MATHINDENT_EM) * fs : fl * fs)
+            : so.disp === 'indent' ? mi : 0;
+          const centred = fl === undefined && so.disp === 'center';
+          const avail = maxW - indent - Math.max(0, ind);
+          const lines = displayLines(tok.src, fs, avail, tok.env || null, maxW - indent);
+          const mess = so.mess * so.vDrift;
+          const blockDrift = (rngFor('dispblock|' + si + '|' + tok.src, so.seed)() - 0.5) * 3 * mess;
+          for (const L of lines) {
+            let b = L.b;
+            const room = L.free || L.flush ? maxW - indent : avail;
+            if (b.w > room) b = scaleBox(b, room / b.w);
+            const al = L.al || (L.free || L.flush ? 'left' : centred ? 'center' : 'left');
+            const x0 = L.free || L.flush ? indent : al === 'center' ? indent : indent + ind;
+            placeLine([{ box: b, key: keyOf('$$' + tok.src), dx: 0 }], b.w, b.h, b.d, al, x0, null, true, L.free ? null : blockDrift);
+            if (L.gap) pendGap += L.gap;
           }
           break;
         }
@@ -2300,7 +2594,7 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
           break;
         }
         case 'title': {
-          flush(); align = 'center';
+          flush(); const alignBefore = align; align = 'center';
           for (const [field, sc] of [['title', 1.7], ['author', 1.15], ['date', 1]]) {
             const v = field === 'date' ? (tok.date != null ? tok.date : today()) : tok[field];
             if (!v) continue;
@@ -2308,7 +2602,7 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
             toks.forEach(t => addToken(t, sc));
             flush();
           }
-          align = 'left'; pendGap = pitch * 0.8;
+          align = alignBefore; pendGap = pitch * 0.8;
           break;
         }
         case 'list+': flush(); lists.push({ kind: tok.kind, n: 0 }); setIndent(); break;
@@ -2431,8 +2725,8 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
           <select id="hw-mode" class="kicad-input hw-select" title="How to read the input">
             <option value="auto">Auto</option><option value="doc">Document</option><option value="math">Equations</option>
           </select>
-          <select id="hw-disp" class="kicad-input hw-select" title="Display equations: centered or indented">
-            <option value="center">Centered</option><option value="indent">Indented</option>
+          <select id="hw-disp" class="kicad-input hw-select" title="Display equations: flush left at the text's edge, or centered">
+            <option value="indent">Left</option><option value="center">Centered</option>
           </select>
           <button id="hw-shuffle" class="kicad-btn kicad-btn-outline hw-shuffle" title="Rewrite: write it again with a different variation">🎲</button>
         </div>
@@ -2442,7 +2736,8 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
               <span class="hw-editor-label">LaTeX</span>
               <button id="hw-open" class="fmerge-mini hw-mini">Open…</button>
               <button id="hw-example" class="fmerge-mini hw-mini">Example</button>
-              <button id="hw-clear" class="fmerge-mini hw-mini">Clear</button>
+              <button id="hw-clear" class="fmerge-mini hw-mini" title="Empty the editor (committed sections stay)">Clear</button>
+              <button id="hw-reset" class="fmerge-mini hw-mini" title="Start over: remove every committed section and empty the editor">Reset</button>
               <button id="hw-commit" class="kicad-btn kicad-btn-start hw-commit" title="Freeze what's written as a section (with its own size, ink, pen and messiness) and start the next one below it (Ctrl+Enter)">✓ Commit</button>
               <input id="hw-file" type="file" accept=".tex,.latex,.txt,.md" hidden>
             </div>
@@ -2454,6 +2749,7 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
         <div class="hw-footer">
           <div id="hw-status" class="fmerge-status"></div>
           <label class="hw-opt" title="Copied / saved page images get a transparent background, cropped to the writing"><input id="hw-inkonly" type="checkbox"> Ink-only images</label>
+          <button id="hw-submit" class="kicad-btn kicad-btn-outline" title="Attach the pages as a PDF and submit them to one of your assignments (uploads to Gradescope from here)">📤 Attach &amp; submit</button>
           <button id="hw-pdf" class="kicad-btn kicad-btn-start">Export PDF</button>
         </div>
         <div id="hw-mess-pop" class="hw-pop" hidden>
@@ -2547,9 +2843,11 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
     $('hw-shuffle').addEventListener('click', () => { opts.seed = (opts.seed % 100000) + 1; persist(); scheduleRender(0); });
     $('hw-example').addEventListener('click', () => { src.value = EXAMPLE; src.dispatchEvent(new Event('input')); });
     $('hw-clear').addEventListener('click', () => { src.value = ''; src.dispatchEvent(new Event('input')); src.focus(); });
+    $('hw-reset').addEventListener('click', resetAll);
     $('hw-open').addEventListener('click', () => $('hw-file').click());
     $('hw-file').addEventListener('change', async (e) => { const f = e.target.files && e.target.files[0]; if (f) await loadFile(f); e.target.value = ''; });
     $('hw-pdf').addEventListener('click', exportPdf);
+    $('hw-submit').addEventListener('click', openSubmit);
 
     // Drop a .tex/.txt file anywhere on the utility (plain dragged text still drops into the editor).
     const hw = container.querySelector('.hw');
@@ -2639,6 +2937,25 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
     if (!go) return;
     committed = [];
     saveSections(); renderSections(); scheduleRender(0);
+  }
+
+  /** Start over: drop every committed section AND the editor text (pen/paper settings stay). */
+  async function resetAll() {
+    const src = root.querySelector('#hw-src');
+    const n = committed.length, hasDraft = !!src.value.trim();
+    if (!n && !hasDraft) { src.focus(); return; }
+    const what = [n ? `all ${n} committed section${n === 1 ? '' : 's'}` : '', hasDraft ? 'what’s in the editor' : ''].filter(Boolean).join(' and ');
+    const opts2 = { title: 'Reset the page?', message: `This removes ${what}. Your pen, paper and messiness settings stay.`, confirmText: 'Reset', danger: true };
+    const go = window._showConfirm ? await window._showConfirm(opts2) : window.confirm(opts2.message);
+    if (!go) return;
+    committed = [];
+    saveSections();
+    src.value = '';
+    try { localStorage.setItem(DRAFT_KEY, ''); } catch (_) {}
+    renderSections();
+    statusNote = 'Reset. Start writing on a fresh page.';
+    scheduleRender(0);
+    src.focus();
   }
 
   function renderSections() {
@@ -2736,9 +3053,15 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
     if (!root || !M) return;
     const srcText = root.querySelector('#hw-src').value;
     const prev = root.querySelector('#hw-preview');
+    warnings.clear();
     try {
       const sections = committed.map(s => {
-        if (!s.flow) s.flow = parseDoc(s.src, s.o.mode); // committed text never changes: parse once
+        if (!s.flow) { // committed text never changes: parse once (and keep what it warned about)
+          const had = [...warnings]; warnings.clear();
+          s.flow = parseDoc(s.src, s.o.mode); s.warns = [...warnings];
+          warnings.clear(); had.forEach(warn);
+        }
+        (s.warns || []).forEach(warn);
         return { flow: s.flow, o: s.o };
       });
       if (srcText.trim()) sections.push({ flow: parseDoc(srcText, opts.mode), o: sectionOpts() });
@@ -2764,9 +3087,11 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
     });
     cards.slice(pages.length).forEach(c => c.remove());
     const n = pages.length, c = committed.length;
-    if (statusNote) { setStatus(statusNote, 'ok'); statusNote = null; }
+    // unsupported commands/environments are left off the page; list them so nothing vanishes silently
+    const notes = warnings.size ? `\n⚠ Not supported, left out: ${[...warnings].slice(0, 12).join(' · ')}${warnings.size > 12 ? ` (+${warnings.size - 12} more)` : ''}` : '';
+    if (statusNote) { setStatus(statusNote + notes, notes ? 'warn' : 'ok'); statusNote = null; }
     else if (!srcText.trim() && !c) setStatus('Paste or drop some LaTeX to start.', '');
-    else setStatus(`${n} page${n === 1 ? '' : 's'}${c ? ` · ${c} committed section${c === 1 ? '' : 's'}` : ''}`, '');
+    else setStatus(`${n} page${n === 1 ? '' : 's'}${c ? ` · ${c} committed section${c === 1 ? '' : 's'}` : ''}${notes}`, notes ? 'warn' : '');
   }
 
   const canvasPng = (c) => new Promise(res => c.toBlob(b => res(b), 'image/png'));
@@ -2788,6 +3113,33 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
     await saveBytes(new Uint8Array(await blob.arrayBuffer()), suggestName(pages.length > 1 ? `-p${i + 1}.png` : '.png'));
   }
 
+  /** The laid-out pages ([only] = one page index) as PDF bytes, 2× for crisp handwriting. */
+  async function buildPdf(only) {
+    const doc = await PDFLib.PDFDocument.create();
+    for (const items of (only != null ? [pages[only]] : pages)) {
+      const blob = await canvasPng(renderPage(items, 2, false));
+      const img = await doc.embedPng(new Uint8Array(await blob.arrayBuffer()));
+      const page = doc.addPage([612, 792]); // US Letter, like EngInk's own export
+      page.drawImage(img, { x: 0, y: 0, width: 612, height: 792 });
+    }
+    return await doc.save();
+  }
+
+  // 📤 Attach & submit — the same assignment picker + Gradescope upload as EngInk's
+  // (renderer/assignment-submit.js); a non-Gradescope assignment saves the PDF and opens it.
+  function openSubmit() {
+    if (!pages.length) { setStatus('Write something first: there are no pages to submit.', 'err'); return; }
+    if (typeof PDFLib === 'undefined') { setStatus('PDF engine failed to load.', 'err'); return; }
+    if (typeof assignmentSubmit === 'undefined' || !assignmentSubmit.openDialog) { setStatus('Submitting isn’t available. Fully restart the app.', 'err'); return; }
+    assignmentSubmit.openDialog({
+      what: 'document',
+      pageCount: pages.length,
+      buildPdf,
+      filename: suggestName('.pdf'),
+      save: (bytes, name) => window.api.handwriter.save(bytes, name),
+    });
+  }
+
   async function exportPdf() {
     if (busy || !pages.length) return;
     if (typeof PDFLib === 'undefined') { setStatus('PDF engine failed to load.', 'err'); return; }
@@ -2795,14 +3147,7 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
     const btn = root.querySelector('#hw-pdf');
     btn.disabled = true; btn.textContent = 'Writing…';
     try {
-      const doc = await PDFLib.PDFDocument.create();
-      for (const items of pages) {
-        const blob = await canvasPng(renderPage(items, 2, false));
-        const img = await doc.embedPng(new Uint8Array(await blob.arrayBuffer()));
-        const page = doc.addPage([612, 792]); // US Letter, like EngInk's own export
-        page.drawImage(img, { x: 0, y: 0, width: 612, height: 792 });
-      }
-      await saveBytes(await doc.save(), suggestName('.pdf'), true);
+      await saveBytes(await buildPdf(), suggestName('.pdf'), true);
     } catch (err) {
       setStatus('Export failed: ' + (err && err.message ? err.message : err), 'err');
     } finally {
@@ -2851,5 +3196,27 @@ and the maximum height is $h = \frac{v_0^2 \sin^2\theta}{2g}$.
     _renderPage: (i = 0, k = 2) => (pages[i] ? renderPage(pages[i], k, false) : null),
     // the pen centre lines recovered from the font for one word (em units)
     _skeleton: (text, alt = false) => (M ? skeletonOf(text, alt, {}) : null),
+    // Node regression tests (tests/handwriter-layout.test.js): lay a source out and report every
+    // placed item with the absolute x of each text run inside it (glyph positions), no drawing.
+    _test: {
+      init() { if (!M) measureMetrics(); },
+      setOpts(o) { opts = { ...DEFAULTS, ...o }; },
+      layout(src, o = {}) {
+        const so = { ...opts, ...o };
+        return layout([{ flow: parseDoc(src, so.mode || 'auto'), o: so }]).map(pg => pg.map(it => {
+          const runs = [];
+          const walk = (b, x, y) => {
+            if (!b) return;
+            if (b.run) { runs.push({ text: b.run.text, x, y, w: b.w }); return; }
+            if (b.kids) for (const k of b.kids) walk(k.b, x + k.dx, y - k.dy);
+            else if (b.items) b.items.forEach((c, i) => walk(c, x + b.at[i], y));
+            else if (b.inner) { const r0 = runs.length; walk(b.inner, 0, 0); for (let i = r0; i < runs.length; i++) { runs[i].x = x + runs[i].x * b.s; runs[i].y = y + runs[i].y * b.s; runs[i].w *= b.s; } }
+          };
+          walk(it.box, it.x, it.y);
+          return { x: it.x, y: it.y, w: it.box.w, h: it.box.h, d: it.box.d, key: it.key, runs };
+        }));
+      },
+      warnings(src, o = {}) { warnings.clear(); this.layout(src, o); return [...warnings]; },
+    },
   };
 })();

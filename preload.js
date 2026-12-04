@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 // nodeIntegrationInSubFrames runs this preload in EVERY subframe (so Split Window
 // panes get window.api). But the sandboxed remote-utility / email iframes must
@@ -325,6 +325,90 @@ const __api = {
     selectFiles: () => ipcRenderer.invoke('fileMerger:selectFiles'),
     decodeTiff: (filePath) => ipcRenderer.invoke('fileMerger:decodeTiff', filePath),
     save: (bytes, defaultName) => ipcRenderer.invoke('fileMerger:save', bytes, defaultName),
+  },
+  // Video Studio — ffmpeg lives in main (ipc/video-studio.js); the timeline is in the renderer.
+  // export(job) streams { pct, label } on onProgress. pathForFile maps a dropped File → path.
+  videoStudio: {
+    status: (force) => ipcRenderer.invoke('videoStudio:status', force),
+    installFfmpeg: () => ipcRenderer.invoke('videoStudio:installFfmpeg'),
+    selectVideo: () => ipcRenderer.invoke('videoStudio:selectVideo'),
+    chooseDir: (defaultPath) => ipcRenderer.invoke('videoStudio:chooseDir', defaultPath),
+    probe: (filePath) => ipcRenderer.invoke('videoStudio:probe', filePath),
+    frame: (filePath, t, width, format) => ipcRenderer.invoke('videoStudio:frame', filePath, t, width, format),
+    export: (job) => ipcRenderer.invoke('videoStudio:export', job),
+    cancel: () => ipcRenderer.invoke('videoStudio:cancel'),
+    reveal: (filePath) => ipcRenderer.invoke('videoStudio:reveal', filePath),
+    onProgress: (cb) => ipcRenderer.on('videoStudio:progress', (e, d) => cb(d)),
+    pathForFile: (file) => { try { return webUtils.getPathForFile(file); } catch (_) { return ''; } },
+  },
+  // Clip Finder — YouTube API, scoring and yt-dlp all live in main (ipc/clip-finder.js); the
+  // API key never comes back here (getState only says hasKey + last 4 chars).
+  clipFinder: {
+    getState: () => ipcRenderer.invoke('clipFinder:getState'),
+    setKey: (key) => ipcRenderer.invoke('clipFinder:setKey', key),
+    clearKey: () => ipcRenderer.invoke('clipFinder:clearKey'),
+    addChannels: (input, tag) => ipcRenderer.invoke('clipFinder:addChannels', input, tag),
+    updateChannel: (id, patch) => ipcRenderer.invoke('clipFinder:updateChannel', id, patch),
+    removeChannel: (id) => ipcRenderer.invoke('clipFinder:removeChannel', id),
+    clearChannels: () => ipcRenderer.invoke('clipFinder:clearChannels'),
+    // Watchlist import: readImport(path?) parses a CSV/TSV/TXT (dialog when no path) and returns
+    // a summary; commitImport({ tag, bigMode: keep|saturated|skip }) adds the rows (progress on onImportProgress).
+    readImport: (filePath) => ipcRenderer.invoke('clipFinder:readImport', filePath),
+    importSummary: () => ipcRenderer.invoke('clipFinder:importSummary'),
+    cancelImport: () => ipcRenderer.invoke('clipFinder:cancelImport'),
+    commitImport: (opts) => ipcRenderer.invoke('clipFinder:commitImport', opts),
+    onImportProgress: (cb) => ipcRenderer.on('clipFinder:importProgress', (e, d) => cb(d)),
+    // Finish tab — vertical reframe + captions + hook via ipc/clip_finish.py (Python, offline).
+    finishStatus: (force) => ipcRenderer.invoke('clipFinder:finishStatus', force),
+    setFinishOpts: (patch) => ipcRenderer.invoke('clipFinder:setFinishOpts', patch),
+    installFinishDeps: () => ipcRenderer.invoke('clipFinder:installFinishDeps'),
+    listDownloads: () => ipcRenderer.invoke('clipFinder:listDownloads'),
+    finishClip: (job) => ipcRenderer.invoke('clipFinder:finishClip', job),
+    cancelFinish: () => ipcRenderer.invoke('clipFinder:cancelFinish'),
+    pickVideo: () => ipcRenderer.invoke('clipFinder:pickVideo'),
+    onFinishProgress: (cb) => ipcRenderer.on('clipFinder:finishProgress', (e, d) => cb(d)),
+    onInstallProgress: (cb) => ipcRenderer.on('clipFinder:installProgress', (e, d) => cb(d)),
+    // YouTube posting (ipc/clip-upload.js): OAuth tokens stay in main; status never includes them.
+    ytStatus: () => ipcRenderer.invoke('clipFinder:ytStatus'),
+    ytImportClient: () => ipcRenderer.invoke('clipFinder:ytImportClient'),
+    ytConnect: () => ipcRenderer.invoke('clipFinder:ytConnect'),
+    ytDisconnect: () => ipcRenderer.invoke('clipFinder:ytDisconnect'),
+    ytOpenConsole: (which) => ipcRenderer.invoke('clipFinder:ytOpenConsole', which),
+    ytSetOpts: (patch) => ipcRenderer.invoke('clipFinder:ytSetOpts', patch),
+    ytQueue: (items, mode) => ipcRenderer.invoke('clipFinder:ytQueue', items, mode),
+    ytRetry: (qid) => ipcRenderer.invoke('clipFinder:ytRetry', qid),
+    ytRemove: (qid) => ipcRenderer.invoke('clipFinder:ytRemove', qid),
+    ytOpen: (url) => ipcRenderer.invoke('clipFinder:ytOpen', url),
+    onUploadProgress: (cb) => ipcRenderer.on('clipFinder:uploadProgress', (e, d) => cb(d)),
+    onUploadsChanged: (cb) => ipcRenderer.on('clipFinder:uploadsChanged', (e, d) => cb(d)),
+    // Autopilot (main): keeps the posting schedule full by itself — find → make → queue.
+    autopilotStatus: () => ipcRenderer.invoke('clipFinder:autopilotStatus'),
+    setAutopilot: (patch) => ipcRenderer.invoke('clipFinder:setAutopilot', patch),
+    onAutopilot: (cb) => ipcRenderer.on('clipFinder:autopilot', (e, d) => cb(d)),
+    pathForFile: (file) => { try { return webUtils.getPathForFile(file); } catch (_) { return ''; } },
+    setKeywords: (list) => ipcRenderer.invoke('clipFinder:setKeywords', list),
+    setKnobs: (patch) => ipcRenderer.invoke('clipFinder:setKnobs', patch),
+    resetKnobs: () => ipcRenderer.invoke('clipFinder:resetKnobs'),
+    setSchedule: (s) => ipcRenderer.invoke('clipFinder:setSchedule', s),
+    run: () => ipcRenderer.invoke('clipFinder:run'),
+    cancel: () => ipcRenderer.invoke('clipFinder:cancel'),
+    toolStatus: (force) => ipcRenderer.invoke('clipFinder:toolStatus', force),
+    installYtdlp: (mode) => ipcRenderer.invoke('clipFinder:installYtdlp', mode),
+    chooseClipDir: () => ipcRenderer.invoke('clipFinder:chooseClipDir'),
+    downloadClip: (job) => ipcRenderer.invoke('clipFinder:downloadClip', job),
+    openVideo: (id, t) => ipcRenderer.invoke('clipFinder:openVideo', id, t),
+    openChannel: (id) => ipcRenderer.invoke('clipFinder:openChannel', id),
+    openKeyHelp: () => ipcRenderer.invoke('clipFinder:openKeyHelp'),
+    reveal: (p) => ipcRenderer.invoke('clipFinder:reveal', p),
+    onProgress: (cb) => ipcRenderer.on('clipFinder:progress', (e, d) => cb(d)),
+    onDone: (cb) => ipcRenderer.on('clipFinder:done', (e, d) => cb(d)),
+    onClipProgress: (cb) => ipcRenderer.on('clipFinder:clipProgress', (e, d) => cb(d)),
+    onOpen: (cb) => ipcRenderer.on('clipFinder:open', (e, d) => cb(d)),
+  },
+  // Photo Studio (miniPaint in an iframe) — native open/save dialogs only.
+  photoStudio: {
+    openImage: () => ipcRenderer.invoke('photoStudio:openImage'),
+    saveImage: (bytes, defaultName) => ipcRenderer.invoke('photoStudio:saveImage', bytes, defaultName),
   },
   // Handwriter — LaTeX → handwriting pages are drawn in the renderer; main only saves the PDF/PNG.
   handwriter: {

@@ -1373,9 +1373,9 @@ function renderSettings() {
 
       </section>
       <section class="settings-tab-panel" data-panel="integrations">
-      <!-- Engineering Utilities -->
+      <!-- Utilities -->
       <div class="settings-section">
-        <h3 class="settings-section-title">Engineering Utilities</h3>
+        <h3 class="settings-section-title">Utilities</h3>
         <p class="settings-section-desc">DigiKey API credentials used by the KiCad Importer to pull component metadata. Pre-filled with the built-in defaults — override here to use your own.</p>
         <div class="settings-field">
           <label class="settings-field-label">DigiKey Client ID</label>
@@ -1387,6 +1387,15 @@ function renderSettings() {
         </div>
         <button id="settings-digikey-save" class="settings-btn">Save DigiKey Credentials</button>
         <span id="settings-digikey-status" class="settings-inline-status"></span>
+      </div>
+
+      <!-- Claude connector (functions/mcp.js — remote MCP server; mirrored in pwa/app.js psetWidget) -->
+      <div class="settings-section">
+        <h3 class="settings-section-title">Claude connector</h3>
+        <p class="settings-section-desc">Use the Claude app (desktop, web or phone) to see and change your board just by asking: "move my thermo lab to Thursday at 3", "what's due this week?", "mark the PCB order done". It runs on your Claude plan, not API credits. In claude.ai open <b>Settings → Connectors → Add custom connector</b>, name it <b>EngOrg</b>, and paste this link. Then turn EngOrg on in a chat's <b>+</b> menu, where its saved prompts (Plan my day, Week ahead, Reschedule) also live.</p>
+        <button id="settings-mcp-link" class="settings-btn">Copy connector link</button>
+        <span id="settings-mcp-status" class="settings-inline-status"></span>
+        <p class="settings-section-desc" style="margin-top:8px">The link is private: anyone with it can read and change your notes and calendar.</p>
       </div>
 
       <!-- Raspberry Pi companion (desktop-only; ipc/pi-link.js) -->
@@ -2069,6 +2078,35 @@ function renderSettings() {
     btn.disabled = false;
   });
 
+  // Claude connector — copy the remote MCP server URL (functions/mcp.js) carrying the API token
+  document.getElementById('settings-mcp-link').addEventListener('click', async () => {
+    const btn = document.getElementById('settings-mcp-link');
+    const status = document.getElementById('settings-mcp-status');
+    if (typeof firebase === 'undefined' || !firebase.auth().currentUser) {
+      status.textContent = 'Sign in to cloud sync first';
+      status.style.color = 'var(--danger)';
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const idToken = await firebase.auth().currentUser.getIdToken();
+      const resp = await fetch('https://assistant-taskboard.firebaseapp.com/api/generateApiToken', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${idToken}` }
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const { token } = await resp.json();
+      if (!token) throw new Error('No token returned');
+      await navigator.clipboard.writeText(`https://us-central1-assistant-taskboard.cloudfunctions.net/mcp?token=${token}`);
+      status.textContent = 'Copied! Paste it into claude.ai → Settings → Connectors.';
+      status.style.color = 'var(--success, #22C55E)';
+    } catch (err) {
+      status.textContent = `Error: ${err.message}`;
+      status.style.color = 'var(--danger)';
+    }
+    btn.disabled = false;
+  });
+
   // Quick Note widget — copy the Scriptable script (hosted with the PWA at /scriptable/quick-note.js)
   document.getElementById('settings-widget-script').addEventListener('click', async () => {
     const btn = document.getElementById('settings-widget-script');
@@ -2129,7 +2167,7 @@ const HOTBAR_MAIN_TABS = [
   { view: 'timeline', label: 'Timeline', icon: '📈' }, { view: 'timers', label: 'Timers', icon: '⏱' },
   { view: 'board', label: 'Board', icon: '📋' }, { view: 'purchasing', label: 'Purchases', icon: '📦' },
   { view: 'stats', label: 'Stats', icon: '📊' }, { view: 'files', label: 'Files', icon: '📁' },
-  { view: 'engineering', label: 'Engineering Utilities', icon: '🔧' },
+  { view: 'engineering', label: 'Utilities', icon: '🔧' },
 ];
 
 function bindHotbarEditor() {
@@ -2428,7 +2466,7 @@ async function openContributeModal() {
 }
 
 // Printer & Slicer are now installable utilities inside the always-visible
-// Engineering Utilities tab, so there are no dedicated tabs to show/hide.
+// Utilities tab, so there are no dedicated tabs to show/hide.
 // Kept as a no-op for backward-compatible call sites.
 function updatePrinterTabVisibility() {}
 

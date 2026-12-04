@@ -50,6 +50,9 @@ module.exports = {
   // renderer. Foundation for the "Claude agents" features (first: syllabus import).
   // Non-secret prefs (chosen model) live alongside the encrypted key in this file.
   CLAUDE_CREDS_FILE: path.join('C:\\Assistant\\appdata', 'claude.json'),
+  // Clip Finder utility — watchlist, knobs, the encrypted YouTube Data API key, daily view
+  // snapshots and the latest picks. Device-local (never synced).
+  CLIP_FINDER_DIR: path.join('C:\\Assistant\\appdata', 'clip_finder'),
   ANTHROPIC_API_URL: 'https://api.anthropic.com',
   ANTHROPIC_VERSION: '2023-06-01',
   // Models offered in the Linked Accounts → Claude card. Default is Opus 5.
