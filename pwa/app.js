@@ -4217,26 +4217,47 @@ async function pwaCheckAssignmentsDue() {
   try { fired = JSON.parse(localStorage.getItem(ASG_ALERT_LS) || '{}') || {}; } catch (e) {}
   const windowMs = ASSIGNMENT_ALERT_HOURS * 3600000;
   const live = {};
-  let changed = false;
+  const due = [];
   for (const t of data.tasks) {
-    if (t.category !== 'assignment' || t.completed || !t.dueDate) continue;
+    if (t.category !== 'assignment' || !t.dueDate) continue;
     const key = `${t.dueDate}T${t.dueTime || '23:59'}`;
     const dueMs = new Date(key).getTime();
     if (!isFinite(dueMs) || dueMs < nowMs - 3600000) continue;
+    // Kept until the deadline passes even once done, so a stale snapshot that flips a
+    // finished task back to not-done never re-notifies.
     if (fired[t.id] === key) { live[t.id] = key; continue; }
+    if (t.completed) continue;
     const left = dueMs - nowMs;
     if (left > windowMs || left <= 0) continue;
-    live[t.id] = key; changed = true;
-    const h = Math.floor(left / 3600000), m = Math.round((left % 3600000) / 60000);
-    const proj = getProjectName(t.projectId);
-    const due = new Date(dueMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-    const title = `📚 Due soon: ${t.title}`;
-    const opts = { body: `${proj ? proj + ' · ' : ''}due ${due} (in ${h ? h + 'h ' : ''}${m}m)`, tag: `asg-${t.id}`, icon: '/icon-192.svg', data: { url: '/' } };
+    live[t.id] = key;
+    due.push({ t, dueMs, left });
+  }
+  if (due.length) {
+    const when = (x) => {
+      const h = Math.floor(x.left / 3600000), m = Math.round((x.left % 3600000) / 60000);
+      const at = new Date(x.dueMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      return `due ${at} (in ${h ? h + 'h ' : ''}${m}m)`;
+    };
+    let title, body, tag;
+    if (due.length === 1) {
+      const x = due[0], pn = getProjectName(x.t.projectId);
+      title = `📚 Due soon: ${x.t.title}`;
+      body = `${pn ? pn + ' · ' : ''}${when(x)}`;
+      tag = `asg-${x.t.id}`;
+    } else {
+      due.sort((a, b) => a.dueMs - b.dueMs);
+      title = `📚 ${due.length} assignments due soon`;
+      body = due.slice(0, 5).map(x => `${x.t.title}${getProjectName(x.t.projectId) ? ' · ' + getProjectName(x.t.projectId) : ''} · ${when(x)}`).join('\n')
+        + (due.length > 5 ? `\n+${due.length - 5} more` : '');
+      tag = 'asg-batch';
+    }
+    const opts = { body, tag, icon: '/icon-192.svg', data: { url: '/' } };
     try {
       const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
       if (reg) await reg.showNotification(title, opts); else new Notification(title, opts);
     } catch (e) {}
   }
+  const changed = due.length > 0;
   if (changed || Object.keys(fired).length !== Object.keys(live).length) {
     try { localStorage.setItem(ASG_ALERT_LS, JSON.stringify(live)); } catch (e) {}
   }
