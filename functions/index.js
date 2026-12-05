@@ -1092,9 +1092,12 @@ async function remindUser(uid, subs) {
   const tasks = tasksDoc.exists ? (tasksDoc.data().tasks || []) : [];
   const windowMs = ASSIGNMENT_ALERT_HOURS * 3600000;
   const asgState = {};
-  let projects = null;
+  // A sent entry is kept until the deadline passes even once the task is done, so a
+  // stale write that flips a finished task back to not-done never re-pushes. Several
+  // coming due in one tick go out as one push.
+  const dueNow = [];
   for (const t of tasks) {
-    if (!t || t.category !== 'assignment' || t.completed || !t.dueDate) continue;
+    if (!t || t.category !== 'assignment' || !t.dueDate) continue;
     const date = String(t.dueDate).slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
     const time = /^\d{2}:\d{2}/.test(t.dueTime || '') ? t.dueTime.slice(0, 5) : '23:59';
@@ -1102,22 +1105,35 @@ async function remindUser(uid, subs) {
     const dueMs = zonedToMs(date, time, tz);
     if (dueMs < nowMs - 3600000) continue;
     if (prevAsg[t.id] === key) { asgState[t.id] = key; continue; }
+    if (t.completed) continue;
     const left = dueMs - nowMs;
     if (left > windowMs || left <= 0) continue;
     asgState[t.id] = key;
-    if (!projects) {
-      const pd = await db.doc(`users/${uid}/data/projects`).get();
-      projects = pd.exists ? (pd.data().projects || []) : [];
+    dueNow.push({ t, dueMs, left });
+  }
+  if (dueNow.length) {
+    const pd = await db.doc(`users/${uid}/data/projects`).get();
+    const projects = pd.exists ? (pd.data().projects || []) : [];
+    const projName = (id) => (projects.find(p => p.id === id) || {}).name || '';
+    const when = (x) => {
+      const hrs = Math.floor(x.left / 3600000), mins = Math.round((x.left % 3600000) / 60000);
+      const at = new Date(x.dueMs).toLocaleTimeString('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit' });
+      return `due ${at} (in ${hrs ? hrs + 'h ' : ''}${mins}m)`;
+    };
+    let msg;
+    if (dueNow.length === 1) {
+      const x = dueNow[0], pn = projName(x.t.projectId);
+      msg = { title: `📚 Due soon: ${x.t.title}`, body: `${pn ? pn + ' · ' : ''}${when(x)}`, tag: `asg-${x.t.id}` };
+    } else {
+      dueNow.sort((a, b) => a.dueMs - b.dueMs);
+      msg = {
+        title: `📚 ${dueNow.length} assignments due soon`,
+        body: dueNow.slice(0, 5).map(x => `${x.t.title}${projName(x.t.projectId) ? ' · ' + projName(x.t.projectId) : ''} · ${when(x)}`).join('\n')
+          + (dueNow.length > 5 ? `\n+${dueNow.length - 5} more` : ''),
+        tag: 'asg-batch'
+      };
     }
-    const proj = projects.find(p => p.id === t.projectId);
-    const hrs = Math.floor(left / 3600000), mins = Math.round((left % 3600000) / 60000);
-    const due = new Date(dueMs).toLocaleTimeString('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit' });
-    await sendPushToUser(uid, {
-      title: `📚 Due soon: ${t.title}`,
-      body: `${proj ? proj.name + ' · ' : ''}due ${due} (in ${hrs ? hrs + 'h ' : ''}${mins}m)`,
-      tag: `asg-${t.id}`,
-      url: '/'
-    }, subs);
+    await sendPushToUser(uid, { ...msg, url: '/' }, subs);
   }
 
   if (JSON.stringify(alarmState) !== JSON.stringify(prevAlarms) || JSON.stringify(asgState) !== JSON.stringify(prevAsg)) {
