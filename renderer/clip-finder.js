@@ -92,7 +92,7 @@ const clipFinder = (() => {
     const ids = new Set(picks().map(p => p.id));
     const out = new Map();
     for (const d of (st && st.downloads) || []) if (d.finished && ids.has(d.id)) out.set(d.finished, { out: d.finished, title: hookOf(d.finished) || d.title, hook: hookOf(d.finished), srcTitle: d.title, key: d.key, id: d.id });
-    for (const it of (make && make.items) || []) if (it.out) out.set(it.out, { out: it.out, title: it.hook || it.title, hook: it.hook, srcTitle: it.title, channel: it.channel, key: it.key, id: it.id });
+    for (const it of (make && make.items) || []) if (it.out) out.set(it.out, { out: it.out, title: it.hook || it.title, hook: it.hook, srcTitle: it.title, channel: it.channel, key: it.key, id: it.id, cta: it.cta, hashtags: it.hashtags });
     return [...out.values()];
   }
   function autoStep() {
@@ -594,7 +594,7 @@ const clipFinder = (() => {
           </div>`).join('')
         : '<div class="cfs-tray-empty">Click moments on the left to add them.</div>'}
         <button class="kicad-btn kicad-btn-start cfs-big cfs-make-btn" data-act="make" ${items.length && setupDone() ? '' : 'disabled'}>✨ Make ${items.length ? plural(items.length, 'clip') : 'clips'}</button>
-        <div class="cf-hint">Each one gets downloaded, turned vertical (following the speaker), captioned word by word and topped with its hook. About a minute each, on this PC.</div>
+        <div class="cf-hint">Each one gets downloaded, trimmed to its best part by Claude (if connected), turned vertical (following the speaker), captioned word by word, given a voice-over intro and topped with its hook. About a minute each, on this PC.</div>
         ${!setupDone() ? '<div class="cf-err cf-hint">Finish setup first: <button class="cf-link" data-act="goto" data-step="setup">Set up</button></div>' : ''}
         <button class="cf-link cfs-tray-other" data-act="other">Make a Short from another video…</button>
       </aside>`;
@@ -654,13 +654,17 @@ const clipFinder = (() => {
         if (make.cancelled) { it.state = 'skipped'; updateMakeRow(it); continue; }
         Object.assign(it, { state: 'finish', pct: 0, stage: 'Starting' });
         updateMakeRow(it);
-        const f = await api().finishClip({ path: it.path, hook: it.hook || '', key: it.path, overwrite: true });
+        const f = await api().finishClip({ path: it.path, hook: it.hook || '', title: it.title, channel: it.channel || channelOf(it.id), key: it.path, overwrite: true });
         if (!f || !f.ok) throw new Error((f && f.error) || 'Finishing failed');
-        Object.assign(it, { state: 'done', out: f.path, pct: 100, stage: '' });
-        rememberHook(f.path, it.hook || '');
+        // The AI edit's upload title (else its hook) replaces the source title the picker prefilled.
+        const meta = f.meta || {};
+        const hook = meta.title || meta.hook || it.hook || '';
+        Object.assign(it, { state: 'done', out: f.path, pct: 100, stage: '', hook, cta: meta.cta, hashtags: meta.hashtags,
+          note: (f.warnings && f.warnings[0]) || '' });
+        rememberHook(f.path, hook);
         if (clips[it.key]) clips[it.key].finished = f.path;
         sel.delete(it.key);
-        if (yt && yt.connected && yt.opts.autoPost) postClips([{ out: f.path, hook: it.hook, title: it.title, channel: it.channel || channelOf(it.id), id: it.id }]);
+        if (yt && yt.connected && yt.opts.autoPost) postClips([{ out: f.path, hook, title: it.title, channel: it.channel || channelOf(it.id), id: it.id, cta: meta.cta, hashtags: meta.hashtags }]);
       } catch (e) {
         Object.assign(it, { state: e.message === 'Cancelled' ? 'skipped' : 'error', error: e.message });
         if (e.message === 'Cancelled') make.cancelled = true;
@@ -688,7 +692,7 @@ const clipFinder = (() => {
     const status = it.state === 'error' ? `<span class="cf-err" title="${esc(it.error)}">${esc((it.error || '').slice(0, 110))}</span>`
       : it.state === 'skipped' ? '<span class="cf-muted">Skipped</span>'
       : it.state === 'wait' ? '<span class="cf-muted">Waiting</span>'
-      : done ? `<span class="cf-ok">✓ Ready</span> <button class="cf-link" data-act="play" data-path="${esc(it.out)}">▶ Play</button>`
+      : done ? `<span class="cf-ok">✓ Ready</span> <button class="cf-link" data-act="play" data-path="${esc(it.out)}">▶ Play</button>${it.note ? ` <span class="cf-muted" title="${esc(it.note)}">${esc(it.note.slice(0, 90))}</span>` : ''}`
       : `<div class="cf-bar cfs-row-bar"><div class="cf-bar-fill" style="width:${Math.round(it.pct || 0)}%"></div></div><span class="cf-muted cfs-stage">${esc(it.stage || '')}</span>`;
     return `<div class="cfs-make-row s-${it.state}" id="cfs-mk-${i}">
       <div class="cfs-make-name"><span class="cfs-rank">${it.rank ? '#' + it.rank : '•'}</span> ${esc(it.hook || it.title)}
@@ -882,7 +886,7 @@ const clipFinder = (() => {
       </div></div>`;
   }
   function postClips(list, mode) {
-    const items = list.map(d => ({ path: d.out, hook: d.hook || d.title, title: d.srcTitle || d.title, channel: d.channel || channelOf(d.id), sourceId: d.id }));
+    const items = list.map(d => ({ path: d.out, hook: d.hook || d.title, title: d.srcTitle || d.title, channel: d.channel || channelOf(d.id), sourceId: d.id, cta: d.cta, hashtags: d.hashtags }));
     return api().ytQueue(items, mode).then(async () => { yt = await api().ytStatus(); if (step === 'done') render(); });
   }
   async function hydrateVideos() {
@@ -940,6 +944,18 @@ const clipFinder = (() => {
         </div>
         ${postingSettingsHtml()}
         <div class="cf-section">
+          <div class="cf-h">AI edit & voice-over</div>
+          <div class="cf-fin-opts">
+            <label class="cf-fin-opt" title="Claude reads the transcript, keeps the strongest self-contained part and writes the hook, the upload title and hashtags. Uses your Anthropic key (about a cent a clip)."><input type="checkbox" data-fin-bool="ai" ${o.ai !== false ? 'checked' : ''}> Let Claude pick the best part and write the hook + title</label>
+            <label class="cf-fin-opt">Longest clip ${sel2('maxLength', [['20', '20 s'], ['30', '30 s'], ['40', '40 s'], ['60', '60 s']])}</label>
+            <label class="cf-fin-opt" title="A narrator sets up the clip over the first seconds, with the clip's own sound turned down. Needs the AI edit."><input type="checkbox" data-fin-bool="voice" ${o.voice !== false ? 'checked' : ''}> Voice-over intro</label>
+            <label class="cf-fin-opt">Voice ${sel2('voiceName', (fin && fin.voices) || [['en-US-AndrewMultilingualNeural', 'Andrew (warm, US)']])}</label>
+            <label class="cf-fin-opt" title="A question for viewers in the last 3.5 s (and at the top of the description), to get comments. Needs the AI edit."><input type="checkbox" data-fin-bool="cta" ${o.cta !== false ? 'checked' : ''}> End with a question</label>
+          </div>
+          ${fin && fin.claude === false ? '<div class="cf-hint">Connect Claude in Settings → Linked accounts to turn these on. Without it, clips are made the old way.</div>' : ''}
+          ${fin && fin.tts === false && o.voice !== false ? '<div class="cf-hint">The voice-over needs one more small package (edge-tts). <button class="kicad-btn kicad-btn-outline cf-sm" data-act="fin-install">Install it</button></div>' : ''}
+        </div>
+        <div class="cf-section">
           <div class="cf-h">Pace & effects</div>
           <div class="cf-fin-opts">
             <label class="cf-fin-opt"><input type="checkbox" data-fin-bool="trimSilence" ${o.trimSilence !== false ? 'checked' : ''}> Cut dead air</label>
@@ -956,7 +972,7 @@ const clipFinder = (() => {
         <div class="cf-section">
           <div class="cf-h">Caption style</div>
           <div class="cf-fin-opts">
-            <label class="cf-fin-opt">Framing ${sel2('layout', [['auto', 'Auto (follow faces, else fit)'], ['face', 'Follow faces'], ['fit', 'Fit, blurred background'], ['center', 'Center crop']])}</label>
+            <label class="cf-fin-opt">Framing ${sel2('layout', [['auto', 'Auto (follow faces, else zoom)'], ['face', 'Follow faces'], ['zoom', 'Zoom (square, follows motion)'], ['fit', 'Fit, blurred background'], ['center', 'Center crop']])}</label>
             <label class="cf-fin-opt"><input type="checkbox" data-fin-bool="captions" ${o.captions ? 'checked' : ''}> Captions</label>
             <label class="cf-fin-opt">Words at a time <input type="number" class="kicad-input cf-num cf-num-sm" data-fin="words" min="1" max="6" value="${o.words || 3}"></label>
             <label class="cf-fin-opt"><input type="checkbox" data-fin-bool="upper" ${o.upper ? 'checked' : ''}> ALL CAPS</label>

@@ -18,6 +18,15 @@ const onboarding = (() => {
 
   // ---- Curated release highlights (newest entries win in replay) -------------
   const WHATS_NEW = {
+    '1.6.23': {
+      title: "What's new",
+      intro: 'Clip Finder makes better Shorts.',
+      slides: [
+        { emoji: '🧠', title: 'Claude edits your clips', body: 'With Claude connected, Clip Finder now keeps only the strongest 15 to 40 seconds of each moment, starting on the line that grabs you and ending on the payoff. Claude also writes the hook at the top, the upload title and hashtags, and a question for the end that gets people commenting. Turn it on or off in Clip Finder → Settings → AI edit & voice-over. It costs about a cent a clip on your Anthropic key.' },
+        { emoji: '🎙️', title: 'Voice-over intros', body: 'A narrator sets up each clip over its first few seconds, with the clip’s own sound turned down and the narration captioned in your highlight colour. Pick from eight voices. It uses Microsoft’s free neural voices (edge-tts); press Install in Clip Finder once to add them.' },
+        { emoji: '🔲', title: 'Clips fill the screen', body: 'Clips without a clear face no longer shrink to a thin strip on a blurred background. They get a big square panel that follows the action, with the hook above it and captions below. Face tracking also catches people seen side-on now.' },
+      ],
+    },
     '1.6.21': {
       title: "What's new",
       intro: 'Clip Finder, Video Studio and Photo Studio. Engineering Utilities is now just Utilities.',

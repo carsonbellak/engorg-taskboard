@@ -294,7 +294,7 @@ function status() {
   };
 }
 
-// items: [{ path, hook, title (source video), channel (source channel), sourceId }]
+// items: [{ path, hook, title (source video), channel (source channel), sourceId, cta?, hashtags? }]
 // mode: 'spread' (scheduled slots) | 'now' (public on upload) | omitted = the saved setting.
 function enqueue(items, mode) {
   const c = cfg();
@@ -306,15 +306,23 @@ function enqueue(items, mode) {
   const slots = o.schedule === 'spread' ? nextSlots(fresh.length, o, taken) : [];
   const tags = String(o.tags || '').split(',').map(s => s.trim().replace(/^#/, '')).filter(Boolean);
   fresh.forEach((it, i) => {
+    // From the AI edit (Clip Finder): an end question and topical hashtags.
+    const hashtags = (Array.isArray(it.hashtags) ? it.hashtags : []).map(t => String(t).replace(/[^\w]/g, '')).filter(Boolean).slice(0, 5);
     const vars = {
       hook: it.hook || it.title || '', title: it.title || '', channel: it.channel || '',
       url: it.sourceId ? `https://youtu.be/${it.sourceId}` : '', date: new Date().toLocaleDateString(),
+      cta: it.cta || '', hashtags: hashtags.map(t => '#' + t).join(' '),
     };
+    // Templates saved before these existed don't mention them: the question leads the
+    // description (it's what invites comments) and the hashtags go before the closing #shorts.
+    let desc = fill(o.descTpl, vars);
+    if (vars.cta && !/\{cta\}/.test(o.descTpl || '')) desc = `${vars.cta}\n\n${desc}`;
+    if (vars.hashtags && !/\{hashtags\}/.test(o.descTpl || '')) desc = /#shorts\s*$/i.test(desc) ? desc.replace(/#shorts\s*$/i, `${vars.hashtags} #shorts`) : `${desc}\n\n${vars.hashtags}`;
     q.push({
       qid: crypto.randomBytes(6).toString('hex'), path: it.path, sourceId: it.sourceId || null,
       title: clean(fill(o.titleTpl, vars), 100) || 'Clip',
-      description: clean(fill(o.descTpl, vars), 4900),
-      tags: [...tags, ...(it.channel ? [it.channel] : [])].slice(0, 15),
+      description: clean(desc, 4900),
+      tags: [...tags, ...(it.channel ? [it.channel] : []), ...hashtags].slice(0, 15),
       category: o.category, privacy: o.privacy, publishAt: slots[i] || null,
       state: 'queued', addedAt: Date.now(),
     });

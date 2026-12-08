@@ -272,3 +272,6 @@ module.exports = function register(getMainWindow) {
     };
   });
 };
+
+// Main-process only (Clip Finder's AI edit): the decrypted key. Never send it to a renderer.
+module.exports.getKey = getKey;

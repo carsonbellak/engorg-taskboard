@@ -675,6 +675,12 @@ class PageCanvas(context: Context, private val store: NotebookStore, private val
                     closeGraph()
                     if (event.getToolType(idx) == MotionEvent.TOOL_TYPE_FINGER) { mode = Mode.NONE; tapDown = null; return true }
                 }
+                // The floating Cut/Copy/Paste menu wins over every tool (a shape just drawn with the
+                // pen is selected too, so its menu must work without switching to the lasso), and over
+                // a graph card's Edit button under it (else Delete on a selected graph could open it).
+                finishedView.menuActionAt(event.getX(idx), event.getY(idx))?.let { a ->
+                    mode = Mode.NONE; tapDown = null; runMenuAction(a, event.getX(idx), event.getY(idx)); return true
+                }
                 // A graph card's Edit button (bottom left) opens it, whatever tool is in hand.
                 run {
                     val h = hitTest(event.getX(idx), event.getY(idx))
@@ -688,11 +694,6 @@ class PageCanvas(context: Context, private val store: NotebookStore, private val
                 }
                 tapDown = if (event.getToolType(idx) == MotionEvent.TOOL_TYPE_FINGER) PointF(event.getX(idx), event.getY(idx)) else null
                 tapDownAt = event.eventTime
-                // The floating Cut/Copy/Paste menu wins over every tool (a shape just drawn with the
-                // pen is selected too, so its menu must work without switching to the lasso).
-                finishedView.menuActionAt(event.getX(idx), event.getY(idx))?.let { a ->
-                    mode = Mode.NONE; runMenuAction(a, event.getX(idx), event.getY(idx)); return true
-                }
                 if (finishedView.addPageRectScreen()?.contains(event.getX(idx), event.getY(idx)) == true) {
                     addArmed = true; mode = Mode.NONE; lastPanX = event.getX(idx); lastPanY = event.getY(idx); return true
                 }
@@ -1612,6 +1613,9 @@ class PageCanvas(context: Context, private val store: NotebookStore, private val
         val spec = rec.shape!!.clone(); change(spec)
         val n = buildShapeRec(spec, rec.color, rec.widthPx, rec.highlighter)
         recs[i] = n; graphRec = n
+        // A selection holding the old rec follows it, or Delete on that selection would miss the graph.
+        selRecs.indexOf(rec).let { if (it >= 0) { selRecs[it] = n; selBox = recBounds(selRecs); refreshSelectionOverlay() } }
+        multiSel[page]?.let { l -> l.indexOf(rec).let { if (it >= 0) l[it] = n } }
         finishedView.invalidate()
         if (save) { savePage(page); mirror?.pageEdited(this, page) }
     }
@@ -1828,7 +1832,7 @@ class PageCanvas(context: Context, private val store: NotebookStore, private val
     private fun deleteSelection() {
         if (multiSel.isNotEmpty()) {
             val groups = selectedByPage()
-            if (groups.any { it.second.contains(graphRec) }) closeGraph()
+            if (groups.any { it.second.contains(graphRec) }) graphPane?.close(save = false)
             pushUndo()
             for ((page, recs) in groups) finishedView.pages[page].recs.removeAll(recs.toSet())
             clearSelection(); finishedView.invalidate()
@@ -1836,7 +1840,8 @@ class PageCanvas(context: Context, private val store: NotebookStore, private val
             return
         }
         if (selRecs.isEmpty() || selPage < 0) return
-        if (graphRec != null && selRecs.contains(graphRec)) closeGraph()
+        // It's being deleted, so don't save it first (saving swaps in a new rec this selection doesn't hold).
+        if (graphRec != null && selRecs.contains(graphRec)) graphPane?.close(save = false)
         pushUndo()
         val page = selPage
         finishedView.pages[page].recs.removeAll(selRecs.toSet())

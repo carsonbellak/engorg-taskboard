@@ -485,8 +485,9 @@ class FinishedStrokesView(context: Context) : View(context) {
         return PointF(r.centerX() + dpf(24f), r.bottom + dpf(30f))
     }
 
-    /** Erase whole strokes near the tip. Tables and graph cards are skipped, so erasing writing inside
-     *  one never deletes it (select it and Delete it instead). */
+    /** Erase whole strokes near the tip. Tables are skipped, so erasing writing inside one never deletes
+     *  it (select it and Delete it instead). A graph card's points are only its frame, so rubbing its
+     *  edge erases it while writing over the middle of it is left alone. */
     fun eraseNear(page: Int, x: Float, y: Float, radius: Float): Boolean {
         if (page < 0 || page >= pages.size) return false
         val r2 = radius * radius
@@ -496,7 +497,7 @@ class FinishedStrokesView(context: Context) : View(context) {
             val b = rec.bounds
             // The bounds check first: on a dense page it skips nearly every stroke without touching its points.
             x >= b.left - radius && x <= b.right + radius && y >= b.top - radius && y <= b.bottom + radius &&
-                rec.shape?.type != ShapeType.TABLE && rec.shape?.type != ShapeType.GRAPH &&
+                rec.shape?.type != ShapeType.TABLE &&
                 rec.points.any { val dx = it.x - x; val dy = it.y - y; dx * dx + dy * dy <= r2 }
         }
         val changed = recs.size != before
