@@ -23,6 +23,7 @@ All Kotlin is one flat package: `app/src/main/java/com/engorg/inkpad/`. Analysis
 | **Stroke rendering**, zoom, paper styles, long-press menu | `FinishedStrokesView.kt`; wet ink in `WetOverlay.kt` |
 | Toolbar, popups, split panes, tool state | `InkActivity.kt`: `buildToolbar`, `show*Menu`, sections `panes / focus`, `dynamic split panes`, `toolbar` |
 | Assignment submit, PDF export + email, desktop mirror | `InkActivity.kt` sections of those names; `AssignmentSubmit.kt`, `MirrorManager.kt` |
+| **Rearranging the user's real handwriting from the PC** ("reorganize my notes/cheat sheet") | Use the ink tool, below. Tablet side: `MirrorManager.handleInkTool`, `PageCanvas.pageDocument/replacePages` |
 | Notebook library, covers, page files | `LibraryActivity.kt`, `NotebookStore.kt`, `Covers.kt` |
 | Grapher | `GrapherWindow.kt` (floating), `GraphPane.kt` + `GraphCard.kt` (on a page), `GraphModel.kt`, `GraphView.kt`, `Graph3D.kt`, `MathEngine.kt`, `MathField.kt`, `MathTypeset.kt` |
 | Calculator | `CalculatorWindow.kt` (shares `MathField.kt`) |
@@ -44,6 +45,22 @@ page records → AnalysisHost.pageJson → EI.run (index.html) → InkAnalysis.a
 - Comps are keyed by record index, and records are immutable: a props change swaps in a new record. `AnalysisEditor.current()` follows old to new.
 - Props starting `_` (`_label`, `_lx`, `_ly`, `_la`, `_mk`) are derived. `reconcile` owns them, so never set them elsewhere.
 - Page JSON: `k: 's'` shape, `k: 'f'` freehand; see `PageCanvas` section `persistence`.
+
+## Ink tool: move real strokes from the PC
+
+Claude Code (no API key) can rearrange a notebook's actual strokes. Needs EngOrg running and the tablet mirroring to this PC **over Wi-Fi** with the notebook open (the internet mirror can't send back).
+
+```
+node tools/engink/ink.js status
+node tools/engink/ink.js pull                     # → appdata/engink_tool/<nb id>/page01.json … + meta.json (revs)
+node tools/engink/ink.js render 3 --grid 50       # PNG with page coords; --crop x,y,w,h to zoom, --rect to show a selection in red
+node tools/engink/ink.js move 3 --rect x,y,w,h --at x,y [--to 4]    # or --by dx,dy; delete 3 --rect …
+node tools/engink/ink.js push                     # all pulled pages, ONE undo step on the tablet
+```
+
+- Page files are EngInk's own format (`k:'f'` points, `k:'s'` verts + `pv`), one stroke per line; page is 816 × 1056. For bigger jobs write a script on `tools/engink/ink-lib.js` (`bounds`, `select`, `translate`, `renderPng`, `pageText`).
+- A push is refused if the page changed on the tablet since the pull (rev = CRC of the saved text), or if strokes run off the page (`--force` overrides both). It can't add pages: the user adds blank ones first.
+- Relay: `ipc/engink-mirror.js` HTTP `/ink/*` on the mirror port (loopback + `x-engink-tool: 1` + no Origin) → WS `inkGet`/`inkSet` → tablet replies `inkPages`/`inkSetResult`/`inkError`.
 
 ## Adding a circuit symbol
 

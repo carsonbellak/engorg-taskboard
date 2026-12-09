@@ -9,8 +9,15 @@
 // Everything stays on the local network — no cloud. A 6-digit pairing code (shown in the utility)
 // gates connections so a random LAN device can't silently mirror. Parsed client messages are
 // forwarded to the renderer via the 'engink:message' channel; the renderer does all the drawing.
+//
+// Ink tool: the same port also answers HTTP at /ink/* for `tools/engink/ink.js` (used by Claude Code
+// to rearrange real handwriting). It relays to the paired tablet: inkGet → inkPages (a page's exact
+// saved JSON + rev), inkSet → inkSetResult (whole pages replaced as one undo step on the tablet).
+// Loopback only, no browser Origin, and a custom header — so neither the LAN nor a web page can drive it.
 
 const os = require('os');
+const http = require('http');
+const crypto = require('crypto');
 const dgram = require('dgram');
 const { ipcMain } = require('electron');
 const WebSocketServer = require('ws').Server;
@@ -50,6 +57,65 @@ function statusObject() {
   };
 }
 
+// ---- ink tool relay ----
+const TOOL_REPLIES = new Set(['inkPages', 'inkSetResult', 'inkError']);
+
+// The tablet to talk to: the most recently authed live socket.
+function tabletSocket(m) {
+  let best = null;
+  for (const [ws, info] of m.clients) if (info.authed && ws.readyState === 1 && (!best || info.since > best.info.since)) best = { ws, info };
+  return best;
+}
+
+function askTablet(m, msg, timeoutMs) {
+  const t = tabletSocket(m);
+  if (!t) return Promise.resolve({ t: 'inkError', error: 'No tablet is mirroring to this PC over Wi-Fi. In EngInk, start the mirror and pick this PC (the internet mirror is view-only).' });
+  const req = crypto.randomBytes(6).toString('hex');
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => { m.pending.delete(req); resolve({ t: 'inkError', error: 'The tablet did not answer in time. Is EngInk open on that notebook? (Older EngInk builds ignore the ink tool.)' }); }, timeoutMs);
+    m.pending.set(req, (reply) => { clearTimeout(timer); resolve(reply); });
+    try { t.ws.send(JSON.stringify({ ...msg, req })); }
+    catch (e) { clearTimeout(timer); m.pending.delete(req); resolve({ t: 'inkError', error: String(e && e.message || e) }); }
+  });
+}
+
+function isLoopback(addr) { return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1'; }
+
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = []; let size = 0;
+    req.on('data', (c) => { size += c.length; if (size > limit) { reject(new Error('body too large')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+async function handleTool(m, req, res) {
+  const reply = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+  // Local tool only: not from the LAN, not from a web page (browsers always send Origin, and can't add
+  // the custom header cross-origin without a preflight we never answer).
+  if (!isLoopback(req.socket.remoteAddress) || req.headers.origin || req.headers['x-engink-tool'] !== '1') return reply(403, { error: 'forbidden' });
+  const url = new URL(req.url, 'http://localhost');
+  try {
+    if (req.method === 'GET' && url.pathname === '/ink/status') {
+      const t = tabletSocket(m);
+      return reply(200, { running: true, tablet: t ? { device: t.info.device, version: t.info.version } : null, notebook: m.lastOpen || null });
+    }
+    if (req.method === 'POST' && (url.pathname === '/ink/get' || url.pathname === '/ink/set')) {
+      const body = JSON.parse((await readBody(req, 64 * 1024 * 1024)) || '{}');
+      const get = url.pathname === '/ink/get';
+      const msg = get ? { t: 'inkGet', pages: Array.isArray(body.pages) ? body.pages : null }
+        : { t: 'inkSet', nb: String(body.nb || ''), pages: Array.isArray(body.pages) ? body.pages : [], force: !!body.force };
+      const out = await askTablet(m, msg, get ? 30000 : 60000);
+      delete out.req;
+      return reply(out.t === 'inkError' ? 409 : 200, out);
+    }
+    return reply(404, { error: 'unknown route' });
+  } catch (e) {
+    return reply(400, { error: String(e && e.message || e) });
+  }
+}
+
 function stop() {
   const m = state.enginkMirror;
   if (!m) return;
@@ -58,6 +124,8 @@ function stop() {
     for (const ws of m.wss.clients) { try { ws.terminate(); } catch (_) {} }
     m.wss.close();
   } catch (_) {}
+  try { m.server && m.server.close(); } catch (_) {}
+  for (const done of m.pending.values()) { try { done({ t: 'inkError', error: 'mirror stopped' }); } catch (_) {} }
   if (m.heartbeat) clearInterval(m.heartbeat);
   state.enginkMirror = null;
   send('engink:message', { t: 'server', running: false });
@@ -67,13 +135,19 @@ function start() {
   if (state.enginkMirror) return statusObject();
 
   const code = newCode();
-  const clients = new Map(); // ws -> { device, version, authed }
+  const clients = new Map(); // ws -> { device, version, authed, since }
+  const pending = new Map(); // ink-tool req id -> resolve(reply)
+  const m = { code, clients, pending, lastOpen: null };
 
-  // ---- WebSocket server (stroke stream) ----
-  const wss = new WebSocketServer({ port: config.ENGINK_MIRROR_PORT, maxPayload: 12 * 1024 * 1024 });
+  // ---- WebSocket server (stroke stream), sharing its port with the ink tool's HTTP routes ----
+  const server = http.createServer((req, res) => {
+    if (req.url && req.url.startsWith('/ink/')) { handleTool(m, req, res); return; }
+    res.writeHead(426, { 'Content-Type': 'text/plain' }); res.end('Upgrade Required');
+  });
+  const wss = new WebSocketServer({ server, maxPayload: 64 * 1024 * 1024 });
 
   wss.on('connection', (ws) => {
-    const info = { device: '', version: '', authed: false };
+    const info = { device: '', version: '', authed: false, since: 0 };
     clients.set(ws, info);
     ws.isAlive = true;
     ws.on('pong', () => { ws.isAlive = true; });
@@ -92,6 +166,7 @@ function start() {
           return;
         }
         info.authed = true;
+        info.since = Date.now();
         info.device = String(msg.device || 'Tablet').slice(0, 60);
         info.version = String(msg.version || '').slice(0, 20);
         try { ws.send(JSON.stringify({ t: 'welcome' })); } catch (_) {}
@@ -101,6 +176,14 @@ function start() {
         try { const w = getWin(); if (w && !w.isDestroyed() && !w.isFocused()) w.flashFrame(true); } catch (_) {}
         return;
       }
+
+      // Replies to the ink tool go to whoever asked, not the renderer.
+      if (TOOL_REPLIES.has(msg.t)) {
+        const done = pending.get(msg.req);
+        if (done) { pending.delete(msg.req); done(msg); }
+        return;
+      }
+      if (msg.t === 'open') m.lastOpen = { id: msg.id, title: msg.title, pageCount: msg.pageCount };
 
       // Authed stroke/notebook traffic — hand straight to the renderer to draw.
       send('engink:message', msg);
@@ -118,9 +201,12 @@ function start() {
     ws.on('error', drop);
   });
 
-  wss.on('error', (err) => {
+  const onError = (err) => {
     send('engink:message', { t: 'server', running: false, error: String(err && err.message || err) });
-  });
+  };
+  wss.on('error', onError);
+  server.on('error', onError);
+  server.listen(config.ENGINK_MIRROR_PORT);
 
   // Drop dead sockets so a tablet that vanished doesn't linger as "connected".
   const heartbeat = setInterval(() => {
@@ -145,7 +231,7 @@ function start() {
   udp.on('error', () => { /* discovery is best-effort; manual pairing still works */ });
   try { udp.bind(config.ENGINK_DISCOVERY_PORT); } catch (_) {}
 
-  state.enginkMirror = { wss, udp, code, clients, heartbeat };
+  state.enginkMirror = Object.assign(m, { wss, server, udp, heartbeat });
   send('engink:message', { t: 'server', running: true });
   return statusObject();
 }

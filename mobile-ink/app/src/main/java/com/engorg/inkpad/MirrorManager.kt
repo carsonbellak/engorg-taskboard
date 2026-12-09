@@ -22,8 +22,9 @@ import kotlin.concurrent.thread
 /**
  * EngInk live mirror — tablet (client) side. Streams the focused notebook's strokes to a desktop that
  * is running the EngInk mirror server (a LAN WebSocket). Discovery is a small UDP broadcast: we ask
- * "who's there?" and desktops reply with their host/port/pairing-code. View-only on the desktop, so
- * this is one-way (tablet -> PC).
+ * "who's there?" and desktops reply with their host/port/pairing-code. The desktop's view is read-only;
+ * the one thing that flows back is the desktop ink tool ([handleInkTool]): pull a page's exact strokes,
+ * push rearranged pages back as one undo step. Wi-Fi link only — never over the internet mirror.
  *
  * A singleton so it survives navigating between the library and a notebook: reconnecting isn't needed
  * just because you opened a different notebook — [bind] repoints the stream at the newly focused pane.
@@ -92,8 +93,11 @@ object MirrorManager : PageCanvas.MirrorSink {
                 }
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
-                val t = runCatching { JSONObject(text).optString("t") }.getOrNull()
-                if (t == "reject") main.post { disconnect(); onState?.invoke(false, "Rejected — check the code"); onResult(false, "Wrong code") }
+                val msg = runCatching { JSONObject(text) }.getOrNull() ?: return
+                when (msg.optString("t")) {
+                    "reject" -> main.post { disconnect(); onState?.invoke(false, "Rejected — check the code"); onResult(false, "Wrong code") }
+                    "inkGet", "inkSet" -> main.post { handleInkTool(webSocket, msg) }
+                }
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 main.post {
@@ -314,6 +318,47 @@ object MirrorManager : PageCanvas.MirrorSink {
         val reset = wetReset; wetReset = false
         lastWet = System.currentTimeMillis()
         bg { send(JSONObject(meta.toString()).put("t", "wetAdd").put("reset", reset).put("pts", ptsJson(pts))) }
+    }
+
+    // ---- desktop ink tool (pull / push whole pages) ----
+    // Only the paired desktop can reach this socket (it got past the pairing code), and only for the
+    // notebook open here. Runs on the UI thread: the page list must not change while it's read or swapped.
+    private fun handleInkTool(socket: WebSocket, msg: JSONObject) {
+        val req = msg.optString("req")
+        fun reply(o: JSONObject) { val s = o.put("req", req).toString(); bg { try { socket.send(s) } catch (_: Exception) {} } }
+        fun fail(err: String) = reply(JSONObject().put("t", "inkError").put("error", err))
+        if (socket !== ws || !connected) return
+        val pane = bound ?: return fail("No notebook is open on the tablet — open it in EngInk first.")
+        val nb = pane.notebook
+        when (msg.optString("t")) {
+            "inkGet" -> {
+                val count = pane.finishedView.pages.size
+                val want = msg.optJSONArray("pages")?.let { a -> (0 until a.length()).map { a.optInt(it, -1) } } ?: (0 until count).toList()
+                val pages = JSONArray()
+                for (i in want) {
+                    val (doc, rev) = pane.pageDocument(i) ?: return fail("page ${i + 1} doesn't exist (this notebook has $count pages)")
+                    pages.put(JSONObject().put("index", i).put("rev", rev).put("doc", doc))
+                }
+                reply(JSONObject().put("t", "inkPages").put("nb", nb.id).put("title", nb.title).put("pageCount", count)
+                    .put("pageW", FinishedStrokesView.PAGE_W.toDouble()).put("pageH", FinishedStrokesView.PAGE_H.toDouble())
+                    .put("current", pane.currentPage()).put("pages", pages))
+            }
+            "inkSet" -> {
+                if (msg.optString("nb") != nb.id) return fail("The tablet now has \"${nb.title}\" open, not the notebook these pages came from — open that one again.")
+                val arr = msg.optJSONArray("pages") ?: return fail("no pages sent")
+                val docs = LinkedHashMap<Int, JSONObject>(); val bases = HashMap<Int, String?>()
+                for (k in 0 until arr.length()) {
+                    val p = arr.optJSONObject(k) ?: continue
+                    val i = p.optInt("index", -1)
+                    val doc = p.opt("doc")
+                    docs[i] = when (doc) { is JSONObject -> doc; is String -> runCatching { JSONObject(doc) }.getOrNull() ?: return fail("page ${i + 1}: doc isn't valid JSON"); else -> return fail("page ${i + 1}: no doc") }
+                    bases[i] = if (msg.optBoolean("force")) null else p.optString("base").ifBlank { null }
+                }
+                val res = pane.replacePages(docs, bases)
+                reply(res.put("t", "inkSetResult"))
+                if (res.optBoolean("ok")) main.post { android.widget.Toast.makeText(pane.context, "Pages rearranged from the desktop — Undo puts them back", android.widget.Toast.LENGTH_LONG).show() }
+            }
+        }
     }
 
     // ---- PageCanvas.MirrorSink ----

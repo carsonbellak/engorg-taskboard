@@ -1879,6 +1879,53 @@ class PageCanvas(context: Context, private val store: NotebookStore, private val
     fun undo() { closeGraph(); if (undoStack.isEmpty()) return; redoStack.add(snapshot()); restore(undoStack.removeAt(undoStack.size - 1)) }
     fun redo() { closeGraph(); if (redoStack.isEmpty()) return; undoStack.add(snapshot()); restore(redoStack.removeAt(redoStack.size - 1)) }
 
+    // ---------- external edits (desktop "ink tool" over the LAN mirror) ----------
+    // The desktop pulls a page as the exact document [savePage] writes, rearranges the real strokes
+    // (Claude Code does this on the PC) and pushes whole pages back. A push is ONE undo step, and it's
+    // refused if the page changed on the tablet after it was pulled (the rev no longer matches).
+
+    /** Page [index] as its on-disk JSON text plus a revision stamp of that text, or null if no such page. */
+    fun pageDocument(index: Int): Pair<String, String>? {
+        val recs = finishedView.pages.getOrNull(index)?.recs ?: return null
+        val sb = StringBuilder(); writeRecs(sb, ArrayList(recs))
+        val text = sb.toString()
+        return text to pageRev(text)
+    }
+
+    private fun pageRev(text: String): String {
+        val crc = java.util.zip.CRC32(); crc.update(text.toByteArray(Charsets.UTF_8))
+        return java.lang.Long.toHexString(crc.value) + "-" + text.length
+    }
+
+    /**
+     * Replace whole pages: [docs] maps a page index to a `{"strokes":[…]}` document, [bases] maps it to the
+     * rev it was pulled at (null = don't check). All pages change together as one undo step. Returns
+     * `{ok, pages, dropped}` or `{ok:false, error}`; dropped = records the parser couldn't read.
+     */
+    fun replacePages(docs: Map<Int, JSONObject>, bases: Map<Int, String?>): JSONObject {
+        fun fail(msg: String) = JSONObject().put("ok", false).put("error", msg)
+        val n = finishedView.pages.size
+        if (docs.isEmpty()) return fail("no pages sent")
+        for (i in docs.keys) if (i !in 0 until n) return fail("page ${i + 1} doesn't exist (this notebook has $n pages — add blank pages on the tablet first)")
+        for ((i, base) in bases) if (base != null && pageDocument(i)?.second != base) return fail("page ${i + 1} changed on the tablet since it was pulled — pull it again")
+        val parsed = LinkedHashMap<Int, ArrayList<FinishedStrokesView.Rec>>()
+        var dropped = 0
+        for ((i, doc) in docs) {
+            val arr = doc.optJSONArray("strokes") ?: return fail("page ${i + 1}: no \"strokes\" array")
+            val into = ArrayList<FinishedStrokesView.Rec>()
+            try { parseRecs(arr, into) } catch (e: Exception) { return fail("page ${i + 1}: ${e.message}") }
+            dropped += arr.length() - into.size
+            parsed[i] = into
+        }
+        closeGraph(); clearSelection()
+        undoPushedThisGesture = false; pushUndo(); undoPushedThisGesture = false   // the whole push is one undo step
+        for ((i, recs) in parsed) finishedView.pages[i].recs.apply { clear(); addAll(recs) }
+        finishedView.invalidate()
+        for (i in parsed.keys) { savePage(i); mirror?.pageEdited(this, i) }
+        flushSaves()
+        return JSONObject().put("ok", true).put("pages", JSONArray().apply { parsed.keys.forEach { put(it) } }).put("dropped", dropped)
+    }
+
     // ---------- persistence ----------
     // Page writes happen OFF the UI thread and coalesce. Serializing a whole page to JSON and
     // writing it to disk on every pen-up used to block the UI thread, so each stroke appeared a
