@@ -752,7 +752,9 @@ const clipFinder = (() => {
   function apStatusText() {
     if (!ap) return '';
     if (ap.problem) return '⚠ ' + ap.problem;
-    const slots = ap.openSlots == null ? '' : ap.openSlots === 0 ? 'Schedule is full'
+    const slots = ap.pace === 'max' ? (!ap.pausedUntil ? 'Posting each clip as soon as it’s made'
+        : ap.pauseWhy === 'offline' ? 'No internet, uploads resume shortly' : 'YouTube’s upload limit reached, posting again when it lifts')
+      : ap.openSlots == null ? '' : ap.openSlots === 0 ? 'Schedule is full'
       : `${plural(ap.openSlots, 'open slot')} in the next ${ap.aheadDays === 1 ? 'day' : ap.aheadDays + ' days'}`;
     const now = ap.state === 'making' || ap.state === 'finding' ? ap.label : (ap.label || slots || 'Watching your schedule');
     return [now, ap.lastMsg && ap.state !== 'making' ? ap.lastMsg + (ap.lastAt ? ` (${fmtWhen(ap.lastAt)})` : '') : ''].filter(Boolean).join(' · ');
@@ -773,13 +775,16 @@ const clipFinder = (() => {
       <div class="cfs-yt-main"><div class="cfs-yt-title">Autopilot is on</div>
         <div class="cf-hint" id="cf-ap-status">${esc(apStatusText())}</div>
         ${full ? `<div class="cf-fin-opts">
-          <label class="cf-fin-opt">Keep <select class="kicad-input cf-select" data-ap="aheadDays">${[1, 2, 3, 5, 7].map(d => `<option value="${d}"${d === ap.aheadDays ? ' selected' : ''}>${d === 1 ? '1 day' : d + ' days'}</option>`).join('')}</select> of posts lined up</label>
+          ${yt ? `<label class="cf-fin-opt">Post <select class="kicad-input cf-select" data-ap-pace="1">
+            <option value="max"${ap.pace === 'max' ? ' selected' : ''}>as many as YouTube allows</option>
+            ${[...new Set([2, 3, 4, 6, 8, 10, 12, +yt.opts.perDay || 4])].sort((a, b) => a - b).map(n => `<option value="${n}"${ap.pace !== 'max' && n === +yt.opts.perDay ? ' selected' : ''}>${n} a day</option>`).join('')}</select></label>` : ''}
+          ${ap.pace === 'max' ? '' : `<label class="cf-fin-opt">Keep <select class="kicad-input cf-select" data-ap="aheadDays">${[1, 2, 3, 5, 7].map(d => `<option value="${d}"${d === ap.aheadDays ? ' selected' : ''}>${d === 1 ? '1 day' : d + ' days'}</option>`).join('')}</select> of posts lined up</label>`}
           <label class="cf-fin-opt" title="The EngOrg Clipper: a small tray app that starts with Windows and does the finding, making and posting, even with EngOrg fully closed"><input type="checkbox" data-ap-bool="standalone" ${ap.standalone ? 'checked' : ''}> Run on its own (starts with Windows)</label>
         </div>
         <div class="cf-hint">${ap.standalone
           ? (ap.clipperRunning ? '✓ Running in the EngOrg Clipper (tray icon), so it keeps going when you close EngOrg. Pause or quit it from the tray.' : 'The EngOrg Clipper isn’t running right now. It starts at your next sign-in, or untick and tick the box to start it now.')
           : 'Off: it only runs while EngOrg is open.'}
-          Uses your posting schedule below, the caption style, and the best moment of each fresh pick. It finds new picks when it runs out, at most every 3 hours and only with API quota to spare.</div>` : ''}
+          ${ap.pace === 'max' ? 'Each clip goes up public the moment it’s made, until YouTube’s daily upload limit says stop; then it tries again every hour. ' : yt ? esc(schedulePlan()) + '. ' : ''}Uses the caption style, and the best moment of each fresh pick. It finds new picks when it runs out, at most every 3 hours and only with API quota to spare.</div>` : ''}
       </div>
       ${full ? '<button class="kicad-btn kicad-btn-outline cf-sm" data-act="ap-off">Turn off</button>' : '<button class="cf-link" data-act="goto" data-step="settings">Settings</button>'}
     </div>`;
@@ -1232,6 +1237,17 @@ const clipFinder = (() => {
     } else if (t.dataset.ytBool) {
       const r = await api().ytSetOpts({ [t.dataset.ytBool]: t.checked });
       if (r && r.opts) yt.opts = r.opts;
+    } else if (t.dataset.apPace) {
+      // 'max' = post each clip as soon as it's made, as many as YouTube accepts. A number sets the
+      // schedule instead: n posts spread evenly from the first slot to ~11 PM (in half hours).
+      if (t.value !== 'max') {
+        const n = Math.max(1, +t.value || 4), start = +yt.opts.startHour || 0;
+        const every = n > 1 ? Math.max(0.5, Math.min(6, Math.floor(((23 - start) / (n - 1)) * 2) / 2)) : 3;
+        const r = await api().ytSetOpts({ perDay: n, every });
+        if (r && r.opts) yt.opts = r.opts;
+      }
+      ap = await api().setAutopilot({ pace: t.value === 'max' ? 'max' : 'schedule' }); // the clipper sees it at once
+      render();
     } else if (t.dataset.ap) {
       ap = await api().setAutopilot({ [t.dataset.ap]: t.value });
       render();

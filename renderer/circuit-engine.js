@@ -2,7 +2,7 @@
 //
 // Modified Nodal Analysis (MNA): unknowns are the node voltages (ground = node 0, not
 // solved) plus one branch current per voltage source, inductor and op-amp output.
-// Nonlinear parts (diode/LED, op-amp rail clamp) are solved with Newton-Raphson using
+// Nonlinear parts (diode/LED, op-amp rail clamp, MOSFET) are solved with Newton-Raphson using
 // SPICE's pnjlim voltage limiting. Transient uses trapezoidal companion models (first
 // step backward-Euler) with step halving when Newton fails; AC is a complex linear
 // solve linearized at the DC operating point. Pure JS, no DOM — also loads under Node
@@ -11,7 +11,10 @@
 // Netlist shape (built from the schematic by circuitLab, or by hand in tests):
 //   { nodes: ['0', 'in', 'out', …],           // index 0 is ground
 //     parts: [{ id, ref, type, n: [nodeIdx…], p: { …props } }] }
-// Types / pins: R C L D LED (a,b) · V I (+,−) · OA (in−, in+, out) · DS (+,−) · SW (a,b).
+// Types / pins: R C L D LED (a,b) · V I (+,−) · OA (in−, in+, out) · DS (+,−) · SW (a,b) · M (d, g, s).
+// M = enhancement MOSFET, square law (Shichman–Hodges): p.pol 'n' | 'p', p.vt (threshold; a PMOS
+// takes |vt|), p.k = µCox·W/L (A/V², iD = ½k(vGS − Vt)² in saturation), p.lambda (1/V). Body tied to
+// source, no capacitances; drain and source swap when vDS reverses, as in a real (symmetric) device.
 // SW = timed switch: p.before 'closed' | 'open' until p.at seconds, the other way after (t = at still reads before).
 // DS = dependent source: p.out 'V' | 'I' (I flows + → − through it), its value the sum of p.ctrl
 // terms, each { k, v: [nodeA, nodeB] } (k·(V(a) − V(b))) or { k, i: partId } (k·that part's current,
@@ -201,6 +204,11 @@ const CircuitEngine = (() => {
       if (pt.type === 'C') { q.C = parseSI(p.value); if (!(q.C > 0)) errors.push(`${pt.ref}: capacitance must be > 0`); }
       if (pt.type === 'L') { q.L = parseSI(p.value); if (!(q.L > 0)) errors.push(`${pt.ref}: inductance must be > 0`); }
       if (pt.type === 'D' || pt.type === 'LED') q.dp = diodeParams(pt);
+      if (pt.type === 'M') {
+        q.mp = mosParams(p);
+        if (!(q.mp.k > 0)) errors.push(`${pt.ref}: k must be > 0`);
+        if (!isFinite(q.mp.vt)) errors.push(`${pt.ref}: threshold voltage isn't a number`);
+      }
       if (pt.type === 'OA') {
         q.A0 = parseSI(p.gain) || 1e5;
         q.vsat = parseSI(p.vsat); if (!(q.vsat > 0)) q.vsat = 15;
@@ -279,12 +287,98 @@ const CircuitEngine = (() => {
     return { id, gd };
   }
 
+  // ---- MOSFET (square law) ------------------------------------------------------
+  function mosParams(p) {
+    const pol = p.pol === 'p' ? -1 : 1;
+    const vt0 = p.vt == null || p.vt === '' ? 1 : parseSI(p.vt);
+    const k = p.k == null || p.k === '' ? 1e-3 : parseSI(p.k);
+    const lambda = parseSI(p.lambda) || 0;
+    return { pol, vt: pol < 0 ? Math.abs(vt0) : vt0, k, lambda };
+  }
+  // n-type drain current for vDS ≥ 0, with ∂/∂vGS (gm) and ∂/∂vDS (gds).
+  function mosSq(mp, vgs, vds) {
+    const vov = vgs - mp.vt, { k, lambda } = mp, cl = 1 + lambda * vds;
+    if (vov <= 0) return { id: 0, gm: 0, gds: 0, region: 'cutoff', vov };
+    if (vds < vov) {
+      const f = vov * vds - vds * vds / 2;
+      return { id: k * f * cl, gm: k * vds * cl, gds: k * (vov - vds) * cl + k * f * lambda, region: 'triode', vov };
+    }
+    const f = vov * vov / 2;
+    return { id: k * f * cl, gm: k * vov * cl, gds: k * f * lambda, region: 'saturation', vov };
+  }
+  // Current drain → source (pin 0 → pin 2) at node voltages vd, vg, vs, with its partials
+  // (gd + gg + gs = 0), the region, and vGS / vDS in the device's own sense (positive for an on PMOS too).
+  function mosEval(mp, vd, vg, vs) {
+    const pol = mp.pol, d = pol * vd, g = pol * vg, s = pol * vs;
+    let r, I, gd, gg, gs, vgs, vds, swapped = false;
+    if (d >= s) {
+      vgs = g - s; vds = d - s; r = mosSq(mp, vgs, vds);
+      I = r.id; gd = r.gds; gg = r.gm; gs = -r.gm - r.gds;
+    } else {                                  // reversed: the "drain" pin acts as the source
+      swapped = true; vgs = g - d; vds = s - d; r = mosSq(mp, vgs, vds);
+      I = -r.id; gd = r.gm + r.gds; gg = -r.gm; gs = -r.gds;
+    }
+    return { i: pol * I, gd, gg, gs, gm: r.gm, gds: r.gds, region: r.region, vgs, vds, vov: r.vov, swapped };
+  }
+  // Operating point of one MOSFET for display: the same numbers the solver used.
+  function mosfetOp(p, vd, vg, vs) { return mosEval(mosParams(p || {}), vd, vg, vs); }
+  // SPICE's fetlim / limvds: how far one Newton step may move a MOSFET's vGS and vDS (n-type sense).
+  function fetlim(vnew, vold, vto) {
+    const vtsthi = Math.abs(2 * (vold - vto)) + 2, vtstlo = vtsthi / 2 + 2, vtox = vto + 3.5, delv = vnew - vold;
+    if (vold >= vto) {
+      if (vold >= vtox) {
+        if (delv <= 0) { if (vnew >= vtox) { if (-delv > vtstlo) vnew = vold - vtstlo; } else vnew = Math.max(vnew, vto + 2); }
+        else if (delv >= vtsthi) vnew = vold + vtsthi;
+      } else if (delv <= 0) vnew = Math.max(vnew, vto - 0.5);
+      else vnew = Math.min(vnew, vto + 4);
+    } else if (delv <= 0) { if (-delv > vtsthi) vnew = vold - vtsthi; }
+    else { const vtemp = vto + 0.5; if (vnew <= vtemp) { if (delv > vtstlo) vnew = vold + vtstlo; } else vnew = vtemp; }
+    return vnew;
+  }
+  function limvds(vnew, vold) {
+    if (vold >= 3.5) { if (vnew > vold) vnew = Math.min(vnew, 3 * vold + 2); else if (vnew < 3.5) vnew = Math.max(vnew, 2); }
+    else if (vnew > vold) vnew = Math.min(vnew, 4);
+    else vnew = Math.max(vnew, -0.5);
+    return vnew;
+  }
+  // A MOSFET's { vgs, vds } (n-type sense) at the iterate x.
+  const mosV = (q, x) => { const [nd, ng, ns] = q.n, pol = q.mp.pol; return { vgs: pol * (vAt(x, ng) - vAt(x, ns)), vds: pol * (vAt(x, nd) - vAt(x, ns)) }; };
+  // The limited { vgs, vds } to linearize at next, from the last ones used (old) and the new solve (nw).
+  function mosLimit(q, nw, old) {
+    let { vgs, vds } = nw;
+    if (old.vds >= 0) {
+      const vgd = vgs - vds;
+      vgs = fetlim(vgs, old.vgs, q.mp.vt);
+      vds = limvds(vgs - vgd, old.vds);
+    } else {
+      const vgd = fetlim(vgs - vds, old.vgs - old.vds, q.mp.vt);
+      vds = -limvds(-(vgs - vgd), -old.vds);
+      vgs = vgd + vds;
+    }
+    return { vgs, vds };
+  }
+  // Linearized stamp: I ≈ I0 + gd·Δvd + gg·Δvg + gs·Δvs, leaving the drain node and entering the source.
+  // Linearized at the limited voltages ev (when Newton is limiting), else at x.
+  function stampMos(A, z, q, x, ev) {
+    const [nd, ng, ns] = q.n, pol = q.mp.pol;
+    const vs = vAt(x, ns);
+    const vg = ev ? vs + pol * ev.vgs : vAt(x, ng), vd = ev ? vs + pol * ev.vds : vAt(x, nd);
+    const m = mosEval(q.mp, vd, vg, vs);
+    const ieq = m.i - m.gd * vd - m.gg * vg - m.gs * vs;
+    const cols = [[nd, m.gd + GMIN], [ng, m.gg], [ns, m.gs - GMIN]];   // GMIN drain–source keeps an off device solvable
+    for (const [row, sg] of [[nd, 1], [ns, -1]]) {
+      if (row <= 0) continue;
+      for (const [col, gv] of cols) if (col > 0) A[row - 1][col - 1] += sg * gv;
+      z[row - 1] -= sg * ieq;
+    }
+  }
   // Build + Newton-solve the real system for one time point.
   //   mode: 'dc' | 'tran'; ctx carries the companion state for C/L in transient.
   function newton(sys, x0, mode, ctx) {
     const { N, size, parts } = sys;
     let x = x0 ? x0.slice() : new Array(size).fill(0);
     const vj = ctx.vj || {};               // limited diode junction voltages (by part id)
+    const mv = ctx.mv || {};               // limited MOSFET { vgs, vds } (by part id)
     for (let it = 0; it < 150; it++) {
       const A = Array.from({ length: size }, () => new Float64Array(size));
       const z = new Float64Array(size);
@@ -324,6 +418,7 @@ const CircuitEngine = (() => {
             break;
           }
           case 'OA': stampOpAmp(A, z, q, x); break;
+          case 'M': stampMos(A, z, q, x, mv[q.id]); break;
           case 'DS':
             if (q.p.out === 'V') {
               stampVsrc(A, z, a, b, q.br, 0);
@@ -355,12 +450,18 @@ const CircuitEngine = (() => {
         if (Math.abs(vjNew - want) > 1e-9 || Math.abs(vjNew - prev) > 1e-6) limited = true;
         vj[q.id] = vjNew;
       }
+      for (const q of parts) {
+        if (q.type !== 'M') continue;
+        const want = mosV(q, xn), lim = mosLimit(q, want, mv[q.id] || mosV(q, x));
+        if (Math.abs(lim.vgs - want.vgs) > 1e-9 || Math.abs(lim.vds - want.vds) > 1e-9) limited = true;
+        mv[q.id] = lim;
+      }
       let conv = !limited;
       for (let i = 0; i < size && conv; i++) {
         if (Math.abs(xn[i] - x[i]) > 1e-6 * Math.max(Math.abs(xn[i]), Math.abs(x[i])) + (i < N ? 1e-7 : 1e-10)) conv = false;
       }
       x = xn;
-      if (conv && it > 0) { ctx.vj = vj; return { ok: true, x, iters: it + 1 }; }
+      if (conv && it > 0) { ctx.vj = vj; ctx.mv = mv; return { ok: true, x, iters: it + 1 }; }
     }
     return { ok: false, err: 'did not converge' };
   }
@@ -391,6 +492,7 @@ const CircuitEngine = (() => {
           break;
         }
         case 'OA': i = -x[q.br]; break;  // current delivered out of the output pin
+        case 'M': i = mosEval(q.mp, vAt(x, q.n[0]), vAt(x, q.n[1]), vAt(x, q.n[2])).i; break;  // drain → source
         case 'DS':
           if (q.p.out === 'V') i = x[q.br];
           else for (const t of depTerms(sys, q, 0)) i += t.re * x[t.col];
@@ -403,6 +505,7 @@ const CircuitEngine = (() => {
   // Voltage "across" a part as shown in the analysis table (OA: output to ground).
   function partVoltage(q, x) {
     if (q.type === 'OA') return vAt(x, q.n[2]);
+    if (q.type === 'M') return vAt(x, q.n[0]) - vAt(x, q.n[2]);   // vDS
     return vAt(x, q.n[0]) - vAt(x, q.n[1]);
   }
 
@@ -413,7 +516,7 @@ const CircuitEngine = (() => {
     const scaled = (s) => ({ ...sys, parts: sys.parts.map(q => (q.type === 'V' || q.type === 'I')
       ? { ...q, p: { ...q.p, wave: 'dc', dc: sourceValue(q.p, ctx.t || 0) * s } } : q) });
     let x = null;
-    ctx.vj = {};
+    ctx.vj = {}; ctx.mv = {};
     for (let s = 0.1; s <= 1.0001; s += 0.1) {
       r = newton(scaled(Math.min(1, s)), x, 'dc', ctx);
       if (!r.ok) return r;
@@ -490,10 +593,10 @@ const CircuitEngine = (() => {
       let r, tried = 0;
       for (;;) {
         ctx.h = h; ctx.t = t + h; ctx.be = firstAfterBp;
-        const vjSave = { ...ctx.vj };
+        const vjSave = { ...ctx.vj }, mvSave = { ...ctx.mv };
         r = newton(sys, x, 'tran', ctx);
         if (r.ok) break;
-        ctx.vj = vjSave;
+        ctx.vj = vjSave; ctx.mv = mvSave;
         h /= 4; tried++;
         if (h < minH || tried > 6) return { error: `Transient failed at t = ${fmtSI(t, 's')}: ${r.err}` };
       }
@@ -569,6 +672,14 @@ const CircuitEngine = (() => {
             if (nm > 0) { Ar[q.br][nm - 1] += gr; Ai[q.br][nm - 1] += gi; }
             break;
           }
+          case 'M': {
+            // Small-signal: gm·vgs + gds·vds as a conductance matrix at the DC operating point.
+            const [nd, ng, ns] = q.n;
+            const m = mosEval(q.mp, vAt(op.x, nd), vAt(op.x, ng), vAt(op.x, ns));
+            const cols = [[nd, m.gd + GMIN], [ng, m.gg], [ns, m.gs - GMIN]];
+            for (const [row, sg] of [[nd, 1], [ns, -1]]) if (row > 0) for (const [col, gv] of cols) if (col > 0) Ar[row - 1][col - 1] += sg * gv;
+            break;
+          }
           case 'DS':
             if (q.p.out === 'V') {
               stampVsrc(Ar, br, a, b, q.br, 0);
@@ -598,6 +709,12 @@ const CircuitEngine = (() => {
             for (const t of depTerms(sys, q, w)) { c[0] += t.re * s.re[t.col] - t.im * s.im[t.col]; c[1] += t.re * s.im[t.col] + t.im * s.re[t.col]; }
           }
           else if (q.type === 'OA') c = [-s.re[q.br], -s.im[q.br]];
+          else if (q.type === 'M') {
+            const [nd, ng, ns] = q.n;
+            const m = mosEval(q.mp, vAt(op.x, nd), vAt(op.x, ng), vAt(op.x, ns));
+            c = [0, 0];
+            for (const [n, gv] of [[nd, m.gd + GMIN], [ng, m.gg], [ns, m.gs - GMIN]]) { const vv = V(n); c[0] += gv * vv[0]; c[1] += gv * vv[1]; }
+          }
           else if (q.type === 'I') { const m = acOf(q, firstV), ph = (parseSI(q.p.acPhase) || 0) * Math.PI / 180; c = [m * Math.cos(ph), m * Math.sin(ph)]; }
           else if (q.type === 'D' || q.type === 'LED') {
             const vd = op.vj[q.id] != null ? op.vj[q.id] : vAt(op.x, q.n[0]) - vAt(op.x, q.n[1]);
@@ -695,7 +812,7 @@ const CircuitEngine = (() => {
     return { lowDb: db[0], highDb: db[db.length - 1], peakDb: ref, peakF: freq[pk], fLow, fHigh, fUnity, phaseAtUnity };
   }
 
-  return { parseSI, fmtSI, sourceValue, switchClosed, SW_ON, SW_OFF, operatingPoint, transient, acSweep, thevenin, measure, bodeSummary, LED_COLORS };
+  return { parseSI, fmtSI, sourceValue, switchClosed, SW_ON, SW_OFF, mosfetOp, operatingPoint, transient, acSweep, thevenin, measure, bodeSummary, LED_COLORS };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = CircuitEngine;

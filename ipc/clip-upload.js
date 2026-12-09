@@ -51,6 +51,7 @@ let getWin = () => null;
 let tokenCache = null;        // { token, exp }
 let working = false;
 let pausedUntil = 0;          // daily upload limit hit → wait until then
+let pauseWhy = '';            // 'limit' | 'quota' | 'offline'
 
 // ---- storage ------------------------------------------------------------------
 function readJson(f, fb) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (_) { return fb; } }
@@ -269,15 +270,29 @@ async function kick() {
       item.state = 'uploading'; persistItem(item); changed();
       try {
         const id = await uploadOne(item);
-        Object.assign(item, { state: 'done', videoId: id, url: `https://youtube.com/shorts/${id}`, doneAt: Date.now(), uploadUrl: null, error: null });
+        Object.assign(item, { state: 'done', netFails: 0, videoId: id, url: `https://youtube.com/shorts/${id}`, doneAt: Date.now(), uploadUrl: null, error: null });
       } catch (e) {
         if (e.reason === 'uploadLimitExceeded' || e.reason === 'quotaExceeded') {
           item.state = 'queued'; item.error = e.message;
-          pausedUntil = Date.now() + 3 * 3600e3; // the bucket resets at midnight Pacific; check back every 3 h
+          // The app's quota resets at midnight Pacific (check back every 3 h); the channel's own
+          // upload limit is a rolling window, so try again every hour to post as soon as it allows.
+          pausedUntil = Date.now() + (e.reason === 'uploadLimitExceeded' ? 1 : 3) * 3600e3;
+          pauseWhy = e.reason === 'uploadLimitExceeded' ? 'limit' : 'quota';
           persistItem(item); changed();
           break;
         }
         if (e.code === 'reconnect' || e.code === 'not_connected' || e.code === 'locked') { item.state = 'queued'; item.error = e.message; persistItem(item); changed(); break; }
+        // No internet (the PC asleep or just woken, Wi-Fi dropping): not the clip's fault. Keep it
+        // queued and try again in 10 min (the upload resumes where it stopped); only after many
+        // such tries in a row does it count as failed.
+        if (!e.status && !e.reason && /fetch failed|timed? ?out|aborted|ECONN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|network|socket/i.test(`${e.name} ${e.message} ${e.cause && e.cause.code || ''}`)
+          && (item.netFails = (item.netFails || 0) + 1) < 12) {
+          item.state = 'queued'; item.error = 'No internet, trying again shortly';
+          pausedUntil = Date.now() + 10 * 60000; pauseWhy = 'offline';
+          persistItem(item); changed();
+          setTimeout(kick, 10 * 60000 + 1000);
+          break;
+        }
         Object.assign(item, { state: 'error', error: e.message });
       }
       persistItem(item); changed();
@@ -290,7 +305,7 @@ function status() {
   return {
     hasClient: !!c.clientId, connected: !!c.refreshEnc && !c.needsReconnect, needsReconnect: !!c.needsReconnect,
     channel: c.channel || null, opts: c.opts, defaults: DEFAULT_OPTS,
-    queue: queue().slice(-200), paused: Date.now() < pausedUntil, working,
+    queue: queue().slice(-200), paused: Date.now() < pausedUntil, pausedUntil: Date.now() < pausedUntil ? pausedUntil : 0, pauseWhy: Date.now() < pausedUntil ? pauseWhy : '', working,
   };
 }
 

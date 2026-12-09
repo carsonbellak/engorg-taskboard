@@ -18,6 +18,13 @@ const onboarding = (() => {
 
   // ---- Curated release highlights (newest entries win in replay) -------------
   const WHATS_NEW = {
+    '1.6.24': {
+      title: "What's new",
+      intro: 'EngInk circuits now take transistors.',
+      slides: [
+        { emoji: '🔌', title: 'MOSFETs in EngInk', body: 'NMOS and PMOS are in the Circuits symbol menu on the tablet. Tap one to set Vt, k and λ. Analyze solves them with the square law and lists each transistor’s region (cutoff, triode or saturation), vGS, vDS, iD, gm and ro, with an iD chip beside it on the page. AC small-signal results include them too.' },
+      ],
+    },
     '1.6.23': {
       title: "What's new",
       intro: 'Clip Finder makes better Shorts.',

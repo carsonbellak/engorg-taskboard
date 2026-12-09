@@ -18,6 +18,8 @@
 // wire's current; circuit() does that on its own copy of the wires.
 // Circuits → CircuitEngine (DC operating point + phasors at the AC source frequency; AC voltage and
 // current sources). Vn+ / Vn− probe symbols read Vn = V(+) − V(−) wherever their tips touch.
+// NMOS / PMOS symbols are square-law enhancement MOSFETs (body tied to source); each gets its region,
+// vGS, vDS, iD and gm in a Transistors table.
 // A timed switch or a u(t − a) source adds a time response: the steady state before the first event
 // is the DC analysis, then each event gets its a⁻ / a⁺ / final values, τ and x(t), and a transient run plots them.
 // Thermo flow devices are walked inlet → outlet (flow runs left → right through each symbol, as
@@ -111,6 +113,8 @@ const InkAnalysis = (() => {
   }
   function chipSpot(s, other) {
     const c = centerOf(s);
+    // A MOSFET's leads leave its box top and bottom, so its chip goes to the right of the channel.
+    if (MOS.has(s.sym)) return boxMap(s).toPage([s.w / 2 + 26, 0]);
     if (s.inline) {
       const [nx, ny] = labelSide(s), k = other ? -1 : 1, off = (s.half || 10) + 15;
       return [c[0] + k * nx * off, c[1] + k * ny * off];
@@ -263,7 +267,10 @@ const InkAnalysis = (() => {
   const fld = (p) => (key, label, unit, ph, extra = {}) => ({ key, label, unit, ph, value: p[key] == null ? '' : String(p[key]), ...fieldSpec(unit, extra), ...extra });
 
   // ---- symbol catalogue ----------------------------------------------------------------------------
-  const ECE = new Set(['RESISTOR', 'RESISTOR_BOX', 'CAPACITOR', 'CAP_POLAR', 'INDUCTOR', 'VSOURCE', 'ISOURCE', 'VSOURCE_AC', 'ISOURCE_AC', 'VSOURCE_DEP', 'ISOURCE_DEP', 'BATTERY', 'DIODE', 'LED', 'SWITCH', 'AMMETER', 'VOLTMETER', 'GROUND', 'OPAMP', 'NODE', 'PROBE_POS', 'PROBE_NEG', 'CURRENT']);
+  const ECE = new Set(['RESISTOR', 'RESISTOR_BOX', 'CAPACITOR', 'CAP_POLAR', 'INDUCTOR', 'VSOURCE', 'ISOURCE', 'VSOURCE_AC', 'ISOURCE_AC', 'VSOURCE_DEP', 'ISOURCE_DEP', 'BATTERY', 'DIODE', 'LED', 'SWITCH', 'AMMETER', 'VOLTMETER', 'GROUND', 'OPAMP', 'NMOS', 'PMOS', 'NODE', 'PROBE_POS', 'PROBE_NEG', 'CURRENT']);
+  const MOS = new Set(['NMOS', 'PMOS']);
+  // Terminal indices a part joins nets with: inline parts their two ends, three-pin boxes all three.
+  const pinKs = (s) => (s.inline ? [0, 1] : s.sym === 'OPAMP' || MOS.has(s.sym) ? [0, 1, 2] : []);
   const PROBES = new Set(['PROBE_POS', 'PROBE_NEG']);
   // Sources wear their own + mark at the second terminal, so a voltage named on one reads from there.
   const V_SOURCES = new Set(['VSOURCE', 'BATTERY', 'VSOURCE_AC', 'VSOURCE_DEP']);
@@ -272,7 +279,8 @@ const InkAnalysis = (() => {
   const HEATRES = new Set(['HOT_RESERVOIR', 'COLD_RESERVOIR']);
   const DIRECTIONAL = new Set(['COMPRESSOR', 'TURBINE', 'PUMP', 'NOZZLE', 'DIFFUSER']);
   // Probe contact point = the tip of the stem, local (0, 14).
-  const BOX_PINS = { GROUND: [[0, -12]], OPAMP: [[-48, -32], [-48, 32], [48, 0]], NODE: [[0, 0]], PROBE_POS: [[0, 14]], PROBE_NEG: [[0, 14]] };
+  // MOSFET pins: gate, drain, source (a PMOS has its source on top).
+  const BOX_PINS = { GROUND: [[0, -12]], OPAMP: [[-48, -32], [-48, 32], [48, 0]], NMOS: [[-24, 0], [8, -32], [8, 32]], PMOS: [[-24, 0], [8, 32], [8, -32]], NODE: [[0, 0]], PROBE_POS: [[0, 14]], PROBE_NEG: [[0, 14]] };
   const DIODE_MODELS = { '1N4148': { is: '2.52n', n: '1.752', rs: '0.568' }, '1N4007': { is: '14.11n', n: '1.984', rs: '33.89m' }, '1N5819': { is: '31.7u', n: '1.373', rs: '51m' } };
 
   // =========================================================================================
@@ -282,7 +290,7 @@ const InkAnalysis = (() => {
     RESISTOR: ['R', 'Resistor'], RESISTOR_BOX: ['R', 'Resistor'], CAPACITOR: ['C', 'Capacitor'], CAP_POLAR: ['C', 'Capacitor'],
     INDUCTOR: ['L', 'Inductor'], VSOURCE: ['V', 'Voltage source'], BATTERY: ['V', 'Battery'], VSOURCE_AC: ['V', 'AC source'],
     ISOURCE: ['I', 'Current source'], ISOURCE_AC: ['I', 'AC current source'], DIODE: ['D', 'Diode'], LED: ['LED', 'LED'], SWITCH: ['S', 'Switch'],
-    AMMETER: ['AM', 'Ammeter'], VOLTMETER: ['VM', 'Voltmeter'], OPAMP: ['U', 'Op-amp'],
+    AMMETER: ['AM', 'Ammeter'], VOLTMETER: ['VM', 'Voltmeter'], OPAMP: ['U', 'Op-amp'], NMOS: ['M', 'NMOS transistor'], PMOS: ['M', 'PMOS transistor'],
     VSOURCE_DEP: ['E', 'Dependent voltage source'], ISOURCE_DEP: ['G', 'Dependent current source'],
     CURRENT: ['W', 'Wire current'],
   };
@@ -313,6 +321,11 @@ const InkAnalysis = (() => {
       case 'LED': return [f('color', 'Colour', '', 'red', { options: ['red', 'green', 'blue', 'yellow', 'white'] }), vr, nm];
       case 'SWITCH': return [f('state', 'Position', '', 'closed', { options: ['closed', 'open', 'opens at t', 'closes at t'], optValues: ['closed', 'open', 'opens', 'closes'] }), f('t', 'Switches at t =', 's', '0', { hint: 'For a switch that opens or closes' }), vr, nm];
       case 'OPAMP': return [f('vsat', 'Output limit ±', 'V', '15'), f('gain', 'Open-loop gain', '', '100k', { keypad: 'si' }), nm];
+      case 'NMOS': case 'PMOS': return [
+        f('vt', 'Threshold Vt', 'V', s.sym === 'NMOS' ? '1' : '-1', { hint: s.sym === 'NMOS' ? 'A negative Vt makes it a depletion device.' : 'Either sign works: -1 and 1 both mean |Vt| = 1 V.' }),
+        f('k', 'k = µCox·W/L', '', '1m', { keypad: 'si', units: ['A/V²'], hint: 'iD = ½k(vGS − Vt)² in saturation. If your book writes iD = K(vGS − Vt)², enter 2K.' }),
+        f('lambda', 'λ (channel-length modulation)', '', '0', { keypad: 'si', units: ['V⁻¹'], hint: 'Leave it 0 to ignore it.' }),
+        nm];
       case 'PROBE_POS': case 'PROBE_NEG': return [f('n', 'Probe number', '', '1', { keypad: 'num', hint: `V${probeNum(s)}+ pairs with V${probeNum(s)}− — reads V(+) − V(−), and 2V${probeNum(s)} works as a source value` })];
       case 'AMMETER': case 'VOLTMETER': return [vr, nm];
       case 'CURRENT': return currentFields(s, f);
@@ -429,6 +442,10 @@ const InkAnalysis = (() => {
       case 'PROBE_POS': case 'PROBE_NEG': return probeName(s);
       case 'DIODE': return p.model || '';
       case 'LED': return p.color ? p.color + ' LED' : '';
+      case 'NMOS': case 'PMOS': {
+        const vt = blank(p.vt) ? NaN : siVal(p.vt, 'V'), k = blank(p.k) ? NaN : siVal(p.k, 'A/V²');
+        return [isFinite(vt) ? `Vt = ${si(s.sym === 'PMOS' ? -Math.abs(vt) : vt, 'V')}` : '', isFinite(k) ? `k = ${si(k, 'A/V²')}` : ''].filter(Boolean).join(', ');
+      }
       case 'SWITCH': return timedSwitch(p) ? (switchTime(p) ? `t = ${si(switchTime(p), 's')}` : 't = 0') : p.state === 'open' ? 'open' : '';
       default: return '';
     }
@@ -539,7 +556,7 @@ const InkAnalysis = (() => {
     let acFreq = null;
     for (const s of order) {
       const name = names.get(s), p = s.props || {};
-      const pins = (s.inline ? [0, 1] : s.sym === 'OPAMP' ? [0, 1, 2] : []).map(k => nodeOf(rootOf(termIdx(s, k))));
+      const pins = pinKs(s).map(k => nodeOf(rootOf(termIdx(s, k))));
       // Values go to the engine as numbers (unit suffix stripped); unreadable ones fall back to the placeholder.
       const need = (k, def, unitHint, u) => {
         if (blank(p[k])) { missing.push(`${name} (${unitHint || k})`); return siVal(def, u); }
@@ -594,6 +611,15 @@ const InkAnalysis = (() => {
           else warns.push(`${name} is on a wire with no current: both sides of it are the same node.`);
           break;
         case 'VOLTMETER': break;
+        case 'NMOS': case 'PMOS': {
+          // Engine pins are (drain, gate, source); the symbol's are (gate, drain, source).
+          const isN = s.sym === 'NMOS';
+          const lam = blank(p.lambda) ? 0 : siVal(p.lambda, 'V⁻¹');
+          if (!isFinite(lam)) unreadable.push(`${name} (“${p.lambda}”)`);
+          ep = { type: 'M', n: [pins[1], pins[0], pins[2]], p: { pol: isN ? 'n' : 'p', vt: need('vt', isN ? '1' : '-1', 'Vt', 'V'), k: need('k', '1m', 'k', 'A/V²'), lambda: isFinite(lam) ? lam : 0 } };
+          if (!(ep.p.k > 0)) { unreadable.push(`${name} (k must be more than 0)`); ep.p.k = 1e-3; }
+          break;
+        }
         case 'OPAMP': ep = { type: 'OA', n: pins, p: { gain: blank(p.gain) ? 1e5 : siVal(p.gain) || 1e5, vsat: blank(p.vsat) ? 15 : siVal(p.vsat, 'V') || 15, gbw: '1meg' } }; break;
       }
       comp.set(s, { name, pins, id, ep });
@@ -604,8 +630,7 @@ const InkAnalysis = (() => {
     terms.forEach((t, n) => { if (t.s.sym !== 'NODE' && !t.probe) { const r = rootOf(n); counts.set(r, (counts.get(r) || 0) + 1); } });
     const wired = new Set(wires.map((w, n) => uf.find(wk(n))));
     for (const s of order) {
-      const ks = s.inline ? [0, 1] : s.sym === 'OPAMP' ? [0, 1, 2] : [];
-      for (const k of ks) { const r = rootOf(termIdx(s, k)); if (counts.get(r) === 1 && !wired.has(r) && idx.get(r) !== 0) warns.push(`${names.get(s)} has an unconnected terminal.`); }
+      for (const k of pinKs(s)) { const r = rootOf(termIdx(s, k)); if (counts.get(r) === 1 && !wired.has(r) && idx.get(r) !== 0) warns.push(`${names.get(s)} has an unconnected terminal.`); }
     }
     for (const s of parts) {
       if (PROBES.has(s.sym)) { out.comps[s.i] = { name: probeName(s), title: s.sym === 'PROBE_POS' ? 'V+ probe' : 'V− probe', label: probeName(s), fields: circuitFields(s) }; continue; }
@@ -695,7 +720,7 @@ const InkAnalysis = (() => {
       nodeRows.push([name, si(vdc, 'V'), ...(ac ? [acTxt] : [])]);
     }
     // Per-part results
-    const compRows = [], meterRows = [];
+    const compRows = [], meterRows = [], mosRows = [];
     let pSup = 0, pAbs = 0;
     for (const s of order) {
       const c = comp.get(s);
@@ -727,7 +752,16 @@ const InkAnalysis = (() => {
         meterRows.push([c.name, 'Current', iTxt]);
         continue;
       }
-      if (s.sym !== 'OPAMP') out.annots.push({ x: chipSpot(s, true)[0], y: chipSpot(s, true)[1], text: iTxt, kind: 'chip', tone: 'i' });
+      if (c.ep.type === 'M') {
+        const v = (k) => op.nodes[nodes[k]] || 0, [nd, ng, ns] = c.ep.n, pol = c.ep.p.pol === 'p' ? -1 : 1;
+        const m = CE.mosfetOp(c.ep.p, v(nd), v(ng), v(ns));
+        const reg = m.region === 'cutoff' ? 'off' : m.region === 'triode' ? 'triode' : 'sat';
+        // iD as the textbook draws it: into an NMOS drain, out of a PMOS drain.
+        const iD = pol * r.i;
+        out.annots.push({ x: chipSpot(s, true)[0], y: chipSpot(s, true)[1], text: m.region === 'cutoff' ? 'off' : `${si(iD, 'A')} ${reg}`, kind: 'chip', tone: 'i' });
+        mosRows.push([c.name, m.region + (m.swapped ? ' (D/S swapped)' : ''), si(v(ng) - v(ns), 'V'), si(v(nd) - v(ns), 'V'), si(iD, 'A'), m.region === 'cutoff' ? '—' : si(m.gm, 'S'), m.gds > 0 ? si(1 / m.gds, 'Ω') : '∞']);
+        if (m.swapped) blocks.push({ t: 'note', text: `${c.name} conducts backwards: its drain is ${pol > 0 ? 'below' : 'above'} its source, so the two swap roles (a MOSFET is symmetric). Check the symbol isn't upside down.` });
+      } else if (s.sym !== 'OPAMP') out.annots.push({ x: chipSpot(s, true)[0], y: chipSpot(s, true)[1], text: iTxt, kind: 'chip', tone: 'i' });
       compRows.push([c.name, circuitLabel(s) || '—', si(r.v, 'V'), si(r.i, 'A'), si(r.p, 'W'), ...(ac ? [acI || '—'] : [])]);
     }
     // Probe voltages: Vn = V(+) − V(−), signed; a lone + probe reads against the reference node.
@@ -763,10 +797,11 @@ const InkAnalysis = (() => {
     if (meterRows.length) blocks.push({ t: 'table', title: 'Meter readings', head: ['Meter', 'Reads', 'Value'], rows: meterRows });
     blocks.push({ t: 'table', title: 'Node voltages', head: ['Node', 'DC', ...(ac ? ['AC phasor'] : [])], rows: nodeRows });
     blocks.push({ t: 'table', title: 'Components', head: ['Part', 'Value', 'V', 'I', 'P', ...(ac ? ['AC current'] : [])], rows: compRows });
+    if (mosRows.length) blocks.push({ t: 'table', title: 'Transistors', head: ['Part', 'Region', 'vGS', 'vDS', 'iD', 'gm', 'ro'], rows: mosRows });
     const events = [...new Set(eparts.flatMap(ep => (ep.type === 'SW' ? [ep.p.at] : ep.p && ep.p.wave === 'steps' ? ep.p.steps.map(q => q.at) : [])))].filter(t => t >= 0).sort((a, b) => a - b);
     if (events.length) blocks.push({ t: 'note', text: (ac ? 'Time responses aren\'t worked out alongside AC sources. ' : '') + `These DC values are the steady state before t = ${si(events[0], 's')}, as if it had been like this for a long time.` });
     const sines = order.some(s => (s.sym === 'VSOURCE_AC' || s.sym === 'ISOURCE_AC') && (s.props || {}).form === 'sin');
-    blocks.push({ t: 'note', text: (ac ? 'Phasors are peak amplitudes at ' + si(acFreq, 'Hz') + ' with cos(ωt) as 0°, so 5 ∠−30° means 5cos(ωt − 30°)' + (sines ? '; a sin source is 90° behind its φ' : '') + '. The DC part is shown separately. ' : '') + 'In the Components table V is measured from the + end and I runs + to − through the part (the first terminal counts as + on parts with no mark), so P < 0 means the part delivers power. Variables follow their own arrows and + marks. Ideal op-amps saturate at ±V_sat.' });
+    blocks.push({ t: 'note', text: (ac ? 'Phasors are peak amplitudes at ' + si(acFreq, 'Hz') + ' with cos(ωt) as 0°, so 5 ∠−30° means 5cos(ωt − 30°)' + (sines ? '; a sin source is 90° behind its φ' : '') + '. The DC part is shown separately. ' : '') + 'In the Components table V is measured from the + end and I runs + to − through the part (the first terminal counts as + on parts with no mark), so P < 0 means the part delivers power. Variables follow their own arrows and + marks. Ideal op-amps saturate at ±V_sat.' + (mosRows.length ? ' MOSFETs follow the square law with the body tied to the source: iD = ½k(vGS − Vt)²(1 + λvDS) in saturation (vDS ≥ vGS − Vt), k(vGS − Vt − vDS/2)vDS·(1 + λvDS) in triode, 0 below Vt; a PMOS uses vSG, vSD and |Vt|. In the Components table a MOSFET\'s V is vDS and I is the current into its drain pin; gm and ro are its small-signal values.' : '') });
     out.analyses.push({ title: ac ? 'Circuit — DC + AC phasor analysis' : 'Circuit — DC analysis', blocks });
     if (events.length && !ac) out.analyses.push({ title: 'Time response', blocks: timeResponse(nl, events, order, comp, varTab) });
   }
@@ -777,7 +812,7 @@ const InkAnalysis = (() => {
   function timeResponse(nl, events, order, comp, varTab) {
     const { nodes, parts } = nl;
     const reactive = parts.filter(ep => ep.type === 'C' || ep.type === 'L');
-    const linear = !parts.some(ep => ep.type === 'D' || ep.type === 'LED' || ep.type === 'OA');
+    const linear = !parts.some(ep => ep.type === 'D' || ep.type === 'LED' || ep.type === 'OA' || ep.type === 'M');
     // The circuit with time stopped just after t.
     const frozen = (t) => parts.map(ep => {
       if (ep.type === 'SW') return { ...ep, type: 'R', p: { value: CE.switchClosed(ep.p, t) ? CE.SW_ON : CE.SW_OFF } };

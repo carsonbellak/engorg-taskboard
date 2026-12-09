@@ -64,7 +64,9 @@ const FATAL = new Set(['quotaExceeded', 'dailyLimitExceeded', 'keyInvalid', 'acc
 // Autopilot: keeps the posting schedule full by itself (see "Autopilot" below).
 const AUTOPILOT_DEFAULTS = {
   on: false,
-  aheadDays: 1,         // keep this many days of posting slots filled
+  pace: 'max',          // 'max' = post each clip the moment it's made, as many as YouTube accepts;
+                        // 'schedule' = only fill the posting schedule's slots
+  aheadDays: 1,         // ('schedule') keep this many days of posting slots filled
   lastFindAt: 0,        // last find the autopilot started
   failed: {},           // { "<videoId>_<start>": ms } moments that failed to make, skipped for a week
   notified: {},         // { cause: "YYYY-MM-DD" } problem notifications, once a day each
@@ -153,7 +155,7 @@ async function yt(endpoint, params, cost, key) {
   u.searchParams.set('key', key);
   let r;
   try { r = await fetch(u, { signal: AbortSignal.timeout(25000) }); } catch (e) {
-    throw new Error(`Couldn't reach YouTube (${e.name === 'TimeoutError' ? 'timed out' : e.message}).`);
+    throw Object.assign(new Error(`Couldn't reach YouTube (${e.name === 'TimeoutError' ? 'timed out' : e.message}).`), { offline: true });
   }
   quotaNow().used += cost;
   const j = await r.json().catch(() => ({}));
@@ -669,7 +671,7 @@ async function runPipeline(trigger) {
   }
 
   // 1. Watchlist uploads — 8 channels at a time (a 1,000-channel list takes about a minute).
-  let i = 0, done = 0, fatalErr = null;
+  let i = 0, done = 0, fatalErr = null, reached = 0, unreachable = 0;
   const queue = [...cfg.channels];
   async function worker() {
     while (queue.length && !fatalErr) {
@@ -677,11 +679,18 @@ async function runPipeline(trigger) {
       const c = queue.shift();
       try {
         const ups = await uploads(c);
+        reached++;
         recent.set(c.id, ups.map(x => x.id));
         ups.filter(x => x.at >= since).forEach(x => candIds.add(x.id));
       } catch (e) {
         if (e.message === 'Cancelled') throw e;
         if (isFatal(e)) { fatalErr = e; return; }
+        // No internet (e.g. the PC is asleep or just woke up): stop rather than fail every channel
+        // and save an empty run over the last good picks.
+        if (e.offline && ++unreachable >= 16 && !reached) {
+          fatalErr = Object.assign(new Error("Couldn't reach YouTube, so nothing was checked. Is the internet connected?"), { offline: true });
+          return;
+        }
         warnings.push(`${c.title}: ${e.message}`);
       }
       done++;
@@ -690,6 +699,7 @@ async function runPipeline(trigger) {
   }
   await Promise.all(Array.from({ length: Math.min(8, queue.length) }, worker));
   if (fatalErr) throw fatalErr;
+  if (cfg.channels.length && !reached && unreachable) throw Object.assign(new Error("Couldn't reach YouTube, so nothing was checked. Is the internet connected?"), { offline: true });
   // 2. Keyword discovery
   i = 0;
   for (const kw of cfg.keywords) {
@@ -925,6 +935,8 @@ function startRun(trigger) {
       if (trigger === 'autopilot') ap.lastFindPicks = r.picks.length;
     } catch (e) {
       res = { error: e.message };
+      // An offline find doesn't count against the Autopilot's 3-hour gap: it retries once online.
+      if (trigger === 'autopilot' && e.offline) patchConfig(c => { c.autopilot.lastFindAt = 0; });
     } finally {
       try { flushQuota(); } catch (_) {}
       running = null;
@@ -1112,6 +1124,7 @@ const FIND_GAP_MS = 3 * 3600e3;      // between autopilot finds (picks older tha
 const FRESH_MS = 20 * 3600e3;
 const FAILED_TTL = 7 * 86400e3;
 const MAX_PER_TICK = 6;              // clips made per pass, so one pass can't run all day
+const MAX_BUFFER = 2;                // ('max' pace) clips kept ready while YouTube's upload limit holds them back
 const ap = { busy: false, state: 'idle', label: '', lastAt: 0, lastMsg: '', problem: '', need: 0, lastFindPicks: null, made: 0 };
 let apStop = false;
 const clipUpload = require('./clip-upload');
@@ -1126,17 +1139,25 @@ function apSet(patch) {
 let onStatus = null;   // the clipper's tray follows the status
 function autopilotStatus() {
   const c = loadConfig();
-  let need = null;
-  try { need = clipUpload.openSlots(c.autopilot.aheadDays, 'spread'); } catch (_) {}
+  let need = null, pausedUntil = 0;
+  const max = c.autopilot.pace !== 'schedule';
+  try { if (!max) need = clipUpload.openSlots(c.autopilot.aheadDays, 'spread'); } catch (_) {}
+  let pauseWhy = '';
+  try { const u = clipUpload.status(); pausedUntil = u.pausedUntil || 0; pauseWhy = u.pauseWhy || ''; } catch (_) {}
   // When the clipper owns the work, its own status file is the truth.
   const src = owner.isOwner() ? ap : { ...ap, ...(owner.readStatus() || {}) };
   const cl = require('./clipper-app');
   return {
-    on: c.autopilot.on, aheadDays: c.autopilot.aheadDays,
+    on: c.autopilot.on, pace: max ? 'max' : 'schedule', aheadDays: c.autopilot.aheadDays, pausedUntil, pauseWhy,
     standalone: cl.startupEnabled(), clipperRunning: owner.role === 'clipper' || owner.clipperAlive(),
     state: src.state, label: src.label, problem: src.problem, lastAt: src.lastAt, lastMsg: src.lastMsg,
     openSlots: need, lastFindAt: c.autopilot.lastFindAt || 0,
   };
+}
+
+/** True when YouTube's API host answers at all (any HTTP status), within 8 s. */
+async function online() {
+  try { await fetch('https://www.googleapis.com/youtube/v3/', { method: 'HEAD', signal: AbortSignal.timeout(8000) }); return true; } catch (_) { return false; }
 }
 
 function apProblem(cause, title, body) {
@@ -1200,12 +1221,39 @@ async function autopilotTick() {
       return;
     }
 
-    // 2. How many clips can the schedule take?
-    const need = Math.min(MAX_PER_TICK, clipUpload.openSlots(cfg.autopilot.aheadDays, 'spread'));
-    if (need <= 0) {
-      apSet({ state: 'idle', problem: '', label: up.paused ? 'Schedule is full · YouTube upload limit reached, resuming later' : 'Schedule is full' });
+    // Online? Right after the PC wakes (or while it's in modern standby) the network isn't up yet,
+    // and a find or upload then would fail on every request. Wait and look again shortly.
+    if (!(await online())) {
+      apSet({ state: 'waiting', problem: '', label: 'No internet right now (PC asleep or just woke up) · trying again shortly' });
+      setTimeout(autopilotTick, 2 * 60000);
       return;
     }
+
+    // 2. How many clips to make now?
+    //    'max': keep going as long as YouTube takes them (each one posts the moment it's made). Once
+    //    YouTube's upload limit pauses the uploader, only keep MAX_BUFFER ready so they post the
+    //    moment it lifts. Clips piling up unposted (any reason) also stop it at MAX_PER_TICK.
+    //    'schedule': as many as the schedule has open slots.
+    const max = cfg.autopilot.pace !== 'schedule';
+    const at = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    let need;
+    if (max) {
+      const waiting = up.queue.filter(x => x.state === 'queued' || x.state === 'uploading').length;
+      need = Math.max(0, (up.paused ? MAX_BUFFER : MAX_PER_TICK) - waiting);
+      if (need <= 0) {
+        apSet({ state: 'idle', problem: '', label: up.paused
+          ? `${up.pauseWhy === 'offline' ? 'Upload lost its connection' : up.pauseWhy === 'quota' ? 'The app’s daily upload quota is used up' : 'YouTube’s upload limit reached'} · ${waiting} clip${waiting === 1 ? '' : 's'} ready, trying again at ${at(up.pausedUntil)}`
+          : `${waiting} clips waiting to upload` });
+        return;
+      }
+    } else {
+      need = Math.min(MAX_PER_TICK, clipUpload.openSlots(cfg.autopilot.aheadDays, 'spread'));
+      if (need <= 0) {
+        apSet({ state: 'idle', problem: '', label: up.paused ? 'Schedule is full · YouTube upload limit reached, resuming later' : 'Schedule is full' });
+        return;
+      }
+    }
+    const short = max ? 'Ready to post more' : `${need} open slot${need === 1 ? '' : 's'}`;
 
     // 3. Enough fresh picks? If not, find more (once every FIND_GAP, and only with quota to spare).
     let todo = apCandidates(cfg);
@@ -1213,11 +1261,11 @@ async function autopilotTick() {
       const since = Date.now() - (cfg.autopilot.lastFindAt || 0);
       const q = quotaNow();
       if (since < FIND_GAP_MS) {
-        apSet({ state: 'waiting', problem: '', label: `${need} open slot${need === 1 ? '' : 's'} · no fresh picks left, next find ${new Date((cfg.autopilot.lastFindAt || 0) + FIND_GAP_MS).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` });
+        apSet({ state: 'waiting', problem: '', label: `${short} · no fresh picks left, next find ${at((cfg.autopilot.lastFindAt || 0) + FIND_GAP_MS)}` });
         return;
       }
       if (q.used + estimateQuota(cfg) > QUOTA_LIMIT) {
-        apSet({ state: 'waiting', problem: '', label: `${need} open slot${need === 1 ? '' : 's'} · YouTube API quota used up for today, finds again after midnight Pacific` });
+        apSet({ state: 'waiting', problem: '', label: `${short} · YouTube API quota used up for today, finds again after midnight Pacific` });
         return;
       }
       patchConfig(c => { c.autopilot.lastFindAt = Date.now(); });
@@ -1241,7 +1289,7 @@ async function autopilotTick() {
         if (!f || !f.ok) throw new Error((f && f.error) || 'Finishing failed');
         const meta = f.meta || {};
         clipUpload.enqueue([{ path: f.path, hook: meta.title || meta.hook || it.hook, title: it.title, channel: it.channel, sourceId: it.id,
-          cta: meta.cta, hashtags: meta.hashtags }], 'spread'); // always into the schedule's time slots
+          cta: meta.cta, hashtags: meta.hashtags }], max ? 'now' : 'spread'); // 'max' posts it now; else into the schedule's slots
         if (f.warnings && f.warnings.length) apSet({ lastMsg: f.warnings[0] });
         made++;
       } catch (e) {
@@ -1255,8 +1303,8 @@ async function autopilotTick() {
       }
     }
     apSet({ state: 'idle', problem: '', lastAt: Date.now(), label: '',
-      lastMsg: made ? `Queued ${made} new clip${made === 1 ? '' : 's'} to post` : ap.lastMsg });
-    if (made) setTimeout(autopilotTick, 5000); // more open slots may remain
+      lastMsg: made ? `${max ? 'Posted' : 'Queued'} ${made} new clip${made === 1 ? '' : 's'}${max ? '' : ' to post'}` : ap.lastMsg });
+    if (made) setTimeout(autopilotTick, 5000); // more open slots may remain / keep going while YouTube takes them
   } catch (e) {
     apSet({ state: 'idle', label: '', lastMsg: 'Autopilot hiccup: ' + e.message + ' (retrying shortly)' });
   } finally {
@@ -1807,6 +1855,7 @@ module.exports = function register(getMainWindow) {
     const p = patch || {};
     patchConfig(c => {
       if ('on' in p) c.autopilot.on = !!p.on;
+      if (p.pace === 'max' || p.pace === 'schedule') c.autopilot.pace = p.pace;
       if ('aheadDays' in p) c.autopilot.aheadDays = Math.min(7, Math.max(1, Math.round(+p.aheadDays) || 1));
       if (p.on) c.autopilot.notified = {};   // turning it on again re-arms the problem notices
     });

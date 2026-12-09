@@ -65,6 +65,9 @@ enum class Sym(val label: String, val group: SymGroup, val kind: SymKind, val w:
     PROBE_NEG("V− probe", SymGroup.ECE, SymKind.BOX, 20f, 28f, 0f, 14f),
     GROUND("Ground", SymGroup.ECE, SymKind.BOX, 28f, 24f, 0f, -12f),
     OPAMP("Op-amp", SymGroup.ECE, SymKind.BOX, 96f, 88f, -48f, -32f),
+    // Gate on the left (the anchor), drain and source leads on the grid one square right and up/down.
+    NMOS("NMOS", SymGroup.ECE, SymKind.BOX, 48f, 64f, -24f, 0f),
+    PMOS("PMOS", SymGroup.ECE, SymKind.BOX, 48f, 64f, -24f, 0f),
     NODE("Node", SymGroup.ECE, SymKind.BOX, 8f, 8f),
 
     // Thermo
@@ -399,6 +402,18 @@ object Symbols {
                 g.path(-36f, -44f, 36f, 0f, -36f, 44f, closed = true)
                 g.line(-48f, -32f, -36f, -32f); g.line(-48f, 32f, -36f, 32f); g.line(36f, 0f, 48f, 0f)
                 g.glyph(Glyph.MINUS, -26f, -32f, 4.5f); g.glyph(Glyph.PLUS, -26f, 32f, 4.5f)
+            }
+            // Enhancement MOSFET, body tied to source: gate (−24,0); NMOS drain (8,−32) / source (8,32),
+            // PMOS source on top (8,−32) / drain (8,32). The body arrow points in for N, out for P.
+            Sym.NMOS, Sym.PMOS -> {
+                val sy = if (sym == Sym.NMOS) 1f else -1f   // the source side: down for N, up for P
+                g.line(-24f, 0f, -8f, 0f)
+                g.line(-8f, -14f, -8f, 14f)
+                g.line(-2f, -18f, -2f, -8f); g.line(-2f, -5f, -2f, 5f); g.line(-2f, 8f, -2f, 18f)
+                g.path(-2f, -13f * sy, 8f, -13f * sy, 8f, -32f * sy)
+                g.path(-2f, 13f * sy, 8f, 13f * sy, 8f, 32f * sy)
+                g.path(-2f, 0f, 8f, 0f, 8f, 13f * sy)
+                if (sym == Sym.NMOS) g.head(-1.5f, 0f, -1f, 0f, 5f) else g.head(7f, 0f, 1f, 0f, 5f)
             }
             Sym.NODE -> g.dot(0f, 0f, 3.6f)
 
