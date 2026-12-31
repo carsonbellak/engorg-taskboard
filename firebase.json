@@ -1,0 +1,154 @@
+{
+  "functions": {
+    "source": "functions"
+  },
+  "hosting": {
+    "public": "pwa",
+    "ignore": [
+      "serve.js",
+      "firebase.json",
+      "CLAUDE.md",
+      "**/.*",
+      "portfolio/assets/models/little-blue-*",
+      "portfolio/assets/models/optical-probe-shell.stl",
+      "portfolio/assets/models/calibration-cube.stl",
+      "portfolio/assets/drawings/**"
+    ],
+    "rewrites": [
+      {
+        "source": "/api/generateApiToken",
+        "function": "generateApiToken"
+      },
+      {
+        "source": "/api/addNote",
+        "function": "addNote"
+      },
+      {
+        "source": "/api/listProjects",
+        "function": "listProjects"
+      },
+      {
+        "source": "/api/getShortcut",
+        "function": "getShortcut"
+      },
+      {
+        "source": "/api/logHealth",
+        "function": "logHealth"
+      },
+      {
+        "source": "/api/startTimer",
+        "function": "startTimer"
+      },
+      {
+        "source": "/api/cancelTimer",
+        "function": "cancelTimer"
+      },
+      {
+        "source": "/api/dismissTimer",
+        "function": "dismissTimer"
+      },
+      {
+        "source": "/api/listTimers",
+        "function": "listTimers"
+      },
+      {
+        "source": "/api/registerPushSubscription",
+        "function": "registerPushSubscription"
+      },
+      {
+        "source": "/shortcuts-setup",
+        "destination": "/shortcuts-setup.html"
+      },
+      {
+        "source": "/timer-setup",
+        "destination": "/timer-setup.html"
+      },
+      {
+        "source": "/portfolio",
+        "destination": "/portfolio/index.html"
+      },
+      {
+        "source": "/portfolio/",
+        "destination": "/portfolio/index.html"
+      },
+      {
+        "source": "**",
+        "destination": "/index.html"
+      }
+    ],
+    "headers": [
+      {
+        "source": "**/*.js",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "max-age=3600"
+          }
+        ]
+      },
+      {
+        "comment": "App shell must revalidate every load (Firebase applies the LAST matching rule), so a hosting deploy reaches installed PWAs immediately instead of being trapped behind a 1-hour cache. ETags keep this cheap (304s).",
+        "source": "app.js",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache"
+          }
+        ]
+      },
+      {
+        "comment": "food.js, food-core.js, food-basics.js, food-more.js: must always match the app.js they shipped with.",
+        "source": "food*.js",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache"
+          }
+        ]
+      },
+      {
+        "source": "styles.css",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache"
+          }
+        ]
+      },
+      {
+        "source": "index.html",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache"
+          }
+        ]
+      },
+      {
+        "comment": "Every portfolio file (incl. multi-MB models) revalidates by ETag on each visit, so a deploy shows up immediately instead of after the 1-hour default cache.",
+        "source": "/portfolio/**",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache"
+          }
+        ]
+      },
+      {
+        "source": "sw.js",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache"
+          }
+        ]
+      }
+    ]
+  },
+  "firestore": {
+    "rules": "firestore.rules"
+  },
+  "storage": {
+    "rules": "storage.rules"
+  }
+}
